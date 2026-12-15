@@ -211,7 +211,7 @@ export function buildXgTimeline(match: Match): TimelinePoint[] {
   return points;
 }
 
-export const MatchXgTimelineChart: React.FC<MatchXgTimelineChartProps> = ({ match }) => {
+export const MatchXgTimelineChart: React.FC<MatchXgTimelineChartProps> = React.memo(({ match }) => {
   const [displayType, setDisplayType] = useState<XgChartDisplayType>('line');
   const [metricMode, setMetricMode] = useState<TimelineMetricMode>('cumulative');
 
@@ -843,7 +843,9 @@ export const MatchXgTimelineChart: React.FC<MatchXgTimelineChartProps> = ({ matc
       </div>
     </div>
   );
-};
+});
+
+MatchXgTimelineChart.displayName = 'MatchXgTimelineChart';
 
 // ==========================================
 // Custom Dark Tooltips

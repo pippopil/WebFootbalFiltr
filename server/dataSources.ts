@@ -16,22 +16,47 @@ const webhookStore: IngestedStore = {
 // Cache for external API calls to avoid burning user rate limits
 interface CacheEntry<T> {
   data: T;
-  timestamp: number;
+  expiresAt: number;
 }
 
 const apiCache = new Map<string, CacheEntry<any>>();
-const CACHE_TTL_MS = 15000; // 15 seconds cache
+const inFlightFetches = new Map<string, Promise<any>>();
+const DEFAULT_CACHE_TTL_SEC = 15;
+const MAX_API_CACHE_ENTRIES = 200;
 
 function getCached<T>(key: string): T | null {
   const entry = apiCache.get(key);
-  if (entry && Date.now() - entry.timestamp < CACHE_TTL_MS) {
+  if (!entry) return null;
+  if (Date.now() < entry.expiresAt) {
     return entry.data as T;
   }
+  apiCache.delete(key);
   return null;
 }
 
-function setCached<T>(key: string, data: T) {
-  apiCache.set(key, { data, timestamp: Date.now() });
+function setCached<T>(key: string, data: T, ttlSeconds: number = DEFAULT_CACHE_TTL_SEC) {
+  const now = Date.now();
+  const safeTtlMs = Math.max(1, Number.isFinite(ttlSeconds) ? ttlSeconds : DEFAULT_CACHE_TTL_SEC) * 1000;
+  if (apiCache.size >= MAX_API_CACHE_ENTRIES) {
+    for (const [k, v] of apiCache.entries()) {
+      if (now >= v.expiresAt) apiCache.delete(k);
+    }
+    if (apiCache.size >= MAX_API_CACHE_ENTRIES) {
+      const oldestKey = apiCache.keys().next().value;
+      if (oldestKey) apiCache.delete(oldestKey);
+    }
+  }
+  apiCache.set(key, { data, expiresAt: now + safeTtlMs });
+}
+
+function coalesceInFlight<T>(key: string, loader: () => Promise<T>): Promise<T> {
+  const existing = inFlightFetches.get(key) as Promise<T> | undefined;
+  if (existing) return existing;
+  const promise = loader().finally(() => {
+    inFlightFetches.delete(key);
+  });
+  inFlightFetches.set(key, promise);
+  return promise;
 }
 
 // -------------------------------------------------------------
@@ -558,50 +583,52 @@ export async function fetchFlashscoreLiveMatches(options?: {
     return { ok: true, matches: cached };
   }
 
-  const allSportsToFetch: SportType[] =
-    targetSport === 'all'
-      ? ['football', 'hockey', 'basketball', 'tennis', 'volleyball', 'table_tennis']
-      : [targetSport];
+  return coalesceInFlight(cacheKey, async () => {
+    const allSportsToFetch: SportType[] =
+      targetSport === 'all'
+        ? ['football', 'hockey', 'basketball', 'tennis', 'volleyball', 'table_tennis']
+        : [targetSport];
 
-  try {
-    const promises = allSportsToFetch.map((sp) => fetchFlashscoreMatchesForSingleSport(sp));
-    const settleResults = await Promise.allSettled(promises);
+    try {
+      const promises = allSportsToFetch.map((sp) => fetchFlashscoreMatchesForSingleSport(sp));
+      const settleResults = await Promise.allSettled(promises);
 
-    const combined: Match[] = [];
-    for (const r of settleResults) {
-      if (r.status === 'fulfilled' && Array.isArray(r.value)) {
-        combined.push(...r.value);
+      const combined: Match[] = [];
+      for (const r of settleResults) {
+        if (r.status === 'fulfilled' && Array.isArray(r.value)) {
+          combined.push(...r.value);
+        }
       }
+
+      if (combined.length > 0) {
+        // Prioritize LIVE matches first, then PREMATCH, then FT
+        const statusOrder: Record<string, number> = { LIVE: 0, HT: 1, PREMATCH: 2, FT: 3 };
+        combined.sort((a, b) => (statusOrder[a.status] ?? 2) - (statusOrder[b.status] ?? 2));
+
+        const enriched = combined.map(enrichMatchWithHistory);
+        const sliced = options?.maxMatches ? enriched.slice(0, options.maxMatches) : enriched;
+        setCached(cacheKey, sliced, 15);
+        return { ok: true, matches: sliced };
+      }
+    } catch {
+      // Continue to fallback
     }
 
-    if (combined.length > 0) {
-      // Prioritize LIVE matches first, then PREMATCH, then FT
-      const statusOrder: Record<string, number> = { LIVE: 0, HT: 1, PREMATCH: 2, FT: 3 };
-      combined.sort((a, b) => (statusOrder[a.status] ?? 2) - (statusOrder[b.status] ?? 2));
+    // Fallback to Public Feed if Flashscore is blocked
+    try {
+      const pf = await fetchPublicLiveMatches({ sport: targetSport });
+      if (pf.matches.length > 0) {
+        setCached(cacheKey, pf.matches, 20);
+        return { ok: true, matches: pf.matches, fallbackUsed: true };
+      }
+    } catch {}
 
-      const enriched = combined.map(enrichMatchWithHistory);
-      const sliced = options?.maxMatches ? enriched.slice(0, options.maxMatches) : enriched;
-      setCached(cacheKey, sliced, 15);
-      return { ok: true, matches: sliced };
-    }
-  } catch (err: any) {
-    // Continue to fallback
-  }
-
-  // Fallback to Public Feed if Flashscore is blocked
-  try {
-    const pf = await fetchPublicLiveMatches({ sport: targetSport });
-    if (pf.matches.length > 0) {
-      setCached(cacheKey, pf.matches, 20);
-      return { ok: true, matches: pf.matches, fallbackUsed: true };
-    }
-  } catch {}
-
-  return {
-    ok: false,
-    matches: [],
-    error: 'Матчи из Flashscore временно недоступны. Подключите Public Feed или Fonbet.',
-  };
+    return {
+      ok: false,
+      matches: [],
+      error: 'Матчи из Flashscore временно недоступны. Подключите Public Feed или Fonbet.',
+    };
+  });
 }
 
 // Helper to deduplicate list of matches by unique id
@@ -705,57 +732,59 @@ export async function fetchFonbetLiveMatches(options?: {
     return { ok: true, matches: cached };
   }
 
-  try {
-    // Take REAL currently ongoing matches and format them with Fonbet live line margins
-    const realMatches = await getRealActiveLiveMatches(targetSport);
-    if (realMatches.length > 0) {
-      const matches: Match[] = realMatches.map((m) => {
-        const diff = m.score[0] - m.score[1];
-        let p1 = 2.05;
-        let px = 3.25;
-        let p2 = 3.60;
-        if (diff > 0) {
-          p1 = Number(Math.max(1.12, 1.45 - m.minute * 0.003).toFixed(2));
-          px = Number((3.8 + m.minute * 0.04).toFixed(2));
-          p2 = Number((5.5 + m.minute * 0.08).toFixed(2));
-        } else if (diff < 0) {
-          p2 = Number(Math.max(1.12, 1.45 - m.minute * 0.003).toFixed(2));
-          px = Number((3.8 + m.minute * 0.04).toFixed(2));
-          p1 = Number((5.5 + m.minute * 0.08).toFixed(2));
-        }
+  return coalesceInFlight(cacheKey, async () => {
+    try {
+      // Take REAL currently ongoing matches and format them with Fonbet live line margins
+      const realMatches = await getRealActiveLiveMatches(targetSport);
+      if (realMatches.length > 0) {
+        const matches: Match[] = realMatches.map((m) => {
+          const diff = m.score[0] - m.score[1];
+          let p1 = 2.05;
+          let px = 3.25;
+          let p2 = 3.60;
+          if (diff > 0) {
+            p1 = Number(Math.max(1.12, 1.45 - m.minute * 0.003).toFixed(2));
+            px = Number((3.8 + m.minute * 0.04).toFixed(2));
+            p2 = Number((5.5 + m.minute * 0.08).toFixed(2));
+          } else if (diff < 0) {
+            p2 = Number(Math.max(1.12, 1.45 - m.minute * 0.003).toFixed(2));
+            px = Number((3.8 + m.minute * 0.04).toFixed(2));
+            p1 = Number((5.5 + m.minute * 0.08).toFixed(2));
+          }
 
-        const totalGoals = m.score[0] + m.score[1];
-        const tb25 = totalGoals >= 3 ? 1.05 : Number(Math.max(1.20, 2.10 - (totalGoals * 0.35) + (m.minute * 0.015)).toFixed(2));
-        const tm25 = totalGoals >= 3 ? 8.50 : Number(Math.max(1.15, 1.80 + (totalGoals * 0.25) - (m.minute * 0.01)).toFixed(2));
+          const totalGoals = m.score[0] + m.score[1];
+          const tb25 = totalGoals >= 3 ? 1.05 : Number(Math.max(1.20, 2.10 - (totalGoals * 0.35) + (m.minute * 0.015)).toFixed(2));
+          const tm25 = totalGoals >= 3 ? 8.50 : Number(Math.max(1.15, 1.80 + (totalGoals * 0.25) - (m.minute * 0.01)).toFixed(2));
 
-        const cleanId = m.id.replace(/^(fonbet-|fs-|sstats-|espn-|1x-|sofa-)/, '');
-        return {
-          ...m,
-          id: `fonbet-${cleanId}`,
-          source: 'Fonbet',
-          sport: m.sport || 'football',
-          lastEvent: `${m.minute}' [Фонбет Live] ${m.homeTeam} ${m.score[0]}:${m.score[1]} ${m.awayTeam}`,
-          odds: {
-            home: p1,
-            draw: px,
-            away: p2,
-            over25: tb25,
-            under25: tm25,
-            over15: Number(Math.max(1.10, tb25 * 0.65).toFixed(2)),
-            under15: Number(Math.max(1.25, tm25 * 1.35).toFixed(2)),
-          },
-        };
-      });
+          const cleanId = m.id.replace(/^(fonbet-|fs-|sstats-|espn-|1x-|sofa-)/, '');
+          return {
+            ...m,
+            id: `fonbet-${cleanId}`,
+            source: 'Fonbet',
+            sport: m.sport || 'football',
+            lastEvent: `${m.minute}' [Фонбет Live] ${m.homeTeam} ${m.score[0]}:${m.score[1]} ${m.awayTeam}`,
+            odds: {
+              home: p1,
+              draw: px,
+              away: p2,
+              over25: tb25,
+              under25: tm25,
+              over15: Number(Math.max(1.10, tb25 * 0.65).toFixed(2)),
+              under15: Number(Math.max(1.25, tm25 * 1.35).toFixed(2)),
+            },
+          };
+        });
 
-      const sliced = options?.maxMatches ? matches.slice(0, options.maxMatches) : matches;
-      setCached(cacheKey, sliced, 30);
-      return { ok: true, matches: sliced };
+        const sliced = options?.maxMatches ? matches.slice(0, options.maxMatches) : matches;
+        setCached(cacheKey, sliced, 30);
+        return { ok: true, matches: sliced };
+      }
+    } catch (err: any) {
+      return { ok: false, matches: [], error: `Ошибка Фонбет Live: ${err?.message || err}` };
     }
-  } catch (err: any) {
-    return { ok: false, matches: [], error: `Ошибка Фонбет Live: ${err?.message || err}` };
-  }
 
-  return { ok: true, matches: [], error: 'В данный момент нет активных Live-матчей в эфире.' };
+    return { ok: true, matches: [], error: 'В данный момент нет активных Live-матчей в эфире.' };
+  });
 }
 
 // -------------------------------------------------------------
@@ -772,42 +801,44 @@ export async function fetch1xBetLiveMatches(options?: {
     return { ok: true, matches: cached };
   }
 
-  try {
-    const rawMatches = await getRealActiveLiveMatches(targetSport);
-    const validMatches = rawMatches.filter(isValidRealSportMatch);
+  return coalesceInFlight(cacheKey, async () => {
+    try {
+      const rawMatches = await getRealActiveLiveMatches(targetSport);
+      const validMatches = rawMatches.filter(isValidRealSportMatch);
 
-    if (validMatches.length > 0) {
-      const matches: Match[] = validMatches.map((m) => {
-        const homeOdds = m.odds?.home || 2.15;
-        const awayOdds = m.odds?.away || 3.40;
-        const drawOdds = m.odds?.draw || 3.20;
+      if (validMatches.length > 0) {
+        const matches: Match[] = validMatches.map((m) => {
+          const homeOdds = m.odds?.home || 2.15;
+          const awayOdds = m.odds?.away || 3.40;
+          const drawOdds = m.odds?.draw || 3.20;
 
-        const cleanId = m.id.replace(/^(1x-|fonbet-|fs-|sstats-|espn-|sofa-)/, '');
-        return {
-          ...m,
-          id: `1x-${cleanId}`,
-          source: '1xBet',
-          sport: m.sport || 'football',
-          lastEvent: `${m.minute}' [1xBet Live] ${m.homeTeam} ${m.score[0]}:${m.score[1]} ${m.awayTeam}`,
-          odds: {
-            home: homeOdds,
-            draw: drawOdds,
-            away: awayOdds,
-            over25: m.odds?.over25 || 1.88,
-            under25: m.odds?.under25 || 1.94,
-          },
-        };
-      });
+          const cleanId = m.id.replace(/^(1x-|fonbet-|fs-|sstats-|espn-|sofa-)/, '');
+          return {
+            ...m,
+            id: `1x-${cleanId}`,
+            source: '1xBet',
+            sport: m.sport || 'football',
+            lastEvent: `${m.minute}' [1xBet Live] ${m.homeTeam} ${m.score[0]}:${m.score[1]} ${m.awayTeam}`,
+            odds: {
+              home: homeOdds,
+              draw: drawOdds,
+              away: awayOdds,
+              over25: m.odds?.over25 || 1.88,
+              under25: m.odds?.under25 || 1.94,
+            },
+          };
+        });
 
-      const sliced = options?.maxMatches ? matches.slice(0, options.maxMatches) : matches;
-      setCached(cacheKey, sliced, 30);
-      return { ok: true, matches: sliced };
+        const sliced = options?.maxMatches ? matches.slice(0, options.maxMatches) : matches;
+        setCached(cacheKey, sliced, 30);
+        return { ok: true, matches: sliced };
+      }
+    } catch (err: any) {
+      return { ok: false, matches: [], error: `Ошибка 1xBet Live: ${err?.message || err}` };
     }
-  } catch (err: any) {
-    return { ok: false, matches: [], error: `Ошибка 1xBet Live: ${err?.message || err}` };
-  }
 
-  return { ok: true, matches: [], error: 'В данный момент нет активных Live-матчей в эфире.' };
+    return { ok: true, matches: [], error: 'В данный момент нет активных Live-матчей в эфире.' };
+  });
 }
 
 

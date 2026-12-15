@@ -5,6 +5,7 @@ export interface RecentMatchRecord {
   opponent: string;
   isHome: boolean;
   score: [number, number];
+  xg?: [number, number];
   totalGoals: number;
   isOver25: boolean;
   league?: string;
@@ -129,6 +130,7 @@ export interface Match {
     homeRecentMatchesLast6?: Array<{
       opponent: string;
       score: [number, number];
+      xg?: [number, number];
       isHome: boolean;
       result: 'W' | 'D' | 'L';
       date?: string;
@@ -138,6 +140,7 @@ export interface Match {
     awayRecentMatchesLast6?: Array<{
       opponent: string;
       score: [number, number];
+      xg?: [number, number];
       isHome: boolean;
       result: 'W' | 'D' | 'L';
       date?: string;
@@ -272,6 +275,11 @@ export interface FilterRule {
   minXgTotal?: number;
   minXgDiff?: number;
   minXgOverScoreDiff?: number; // Дефицит xG над счётом: (xG[0] + xG[1]) - (score[0] + score[1]) >= X (например 1.60)
+  minXgPerShot?: number;       // Качество ударов: минимум xG на 1 удар (totalXg / totalShots >= X, например 0.105)
+  minShotsOnTargetRatio?: number; // Точность ударов: доля ударов в створ от всех ударов (0..1, например 0.34)
+  requireStrictXgScoreScenario?: boolean; // Строгий сценарий счёта для xG-регрессии: 0:0, 0:1, 1:1 или 1:0 при отставании фаворита
+  maxPrematchOver25Odds?: number; // Прематч-ожидание результативности: кэф на ТБ 2.5 до матча <= X (например 1.98)
+  minDefenseFatigueIndex?: number; // Минимальный индекс усталости обороны (0..100, например 52)
   minExpectedTotalXg?: number; // Суммарный ожидаемый xG команд по модели Пуассона (например > 2.80)
   requirePoissonEvPositive?: boolean; // Требовать положительное математическое ожидание (+EV) по модели Пуассона
   minPressureIndex?: number;

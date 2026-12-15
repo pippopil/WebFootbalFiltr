@@ -1,4 +1,4 @@
-import React, { useState, useEffect, useMemo, useRef, useCallback } from 'react';
+import React, { useState, useEffect, useMemo, useRef, useCallback, lazy, Suspense } from 'react';
 import {
   Activity,
   Bell,
@@ -101,7 +101,7 @@ import { isPwaStandalone } from './utils/pwaManager';
 import { PwaSubscriptionPaywall } from './components/PwaSubscriptionPaywall';
 import { PwaInstallModal } from './components/PwaInstallModal';
 import { ProofOfWinModal, TOP_3_ALGORITHMS_WEEK } from './components/ProofOfWinModal';
-import { ProofOfWinShareModal, ProofItem } from './components/ProofOfWinShareModal';
+import type { ProofItem } from './components/ProofOfWinShareModal';
 import { LeaderboardModal } from './components/LeaderboardModal';
 import { LiveScoreboard } from './components/LiveScoreboard';
 import {
@@ -174,36 +174,23 @@ import {
   formatSignalResolutionNotification,
 } from './algorithms';
 import { FilterBuilderModal } from './components/FilterBuilderModal';
-import { FilterBacktestModal } from './components/FilterBacktestModal';
-import { BacktestingView } from './components/BacktestingView';
-import { AIAnalystModal } from './components/AIAnalystModal';
 import { DataSourcesModal } from './components/DataSourcesModal';
 import { useLanguage } from './i18n/LanguageContext';
-import { PersonalCabinetView } from './components/PersonalCabinetView';
-import { AdvertiserCabinetView } from './components/AdvertiserCabinetView';
 import { AdBanner } from './components/AdBanner';
 import { getEstimatedOdds } from './backtestEngine';
 import { saveMatchesToAccumulatedLiveDB, loadAccumulatedLiveMatches } from './services/liveMatchesDatabase';
 import { ScannerMatrixFilterView } from './components/ScannerMatrixFilterView';
-import { PrematchScannerView } from './components/PrematchScannerView';
-import { AIStrategySynthesizerModal } from './components/AIStrategySynthesizerModal';
-import { EducationGuideView } from './components/EducationGuideView';
-import { StrategyMarketplaceModal } from './components/StrategyMarketplaceModal';
-import { BankrollTrackerModal } from './components/BankrollTrackerModal';
 import { SignalsBankrollProgressChart } from './components/SignalsBankrollProgressChart';
-import { OddsMovementRadarModal } from './components/OddsMovementRadarModal';
-import { MatchMomentumRadarModal } from './components/MatchMomentumRadarModal';
 import { voiceAnnouncer } from './services/voiceAlertAnnouncer';
 import { ScannerSignalsTableView } from './components/ScannerSignalsTableView';
-import { StrategyAuditLogModal } from './components/StrategyAuditLogModal';
 import { MatchXgTimelineChart } from './components/MatchXgTimelineChart';
 import { MatchMiniXgProgressChart } from './components/MatchMiniXgProgressChart';
+import { MatchXgSuperiorityChart } from './components/MatchXgSuperiorityChart';
 import { TeamFormSparkline } from './components/TeamFormSparkline';
 import { logStrategyTrigger, logStrategyResolution } from './services/strategyAuditLogger';
 import { runDailyPrematchAnalysis, getDailyCachedPrematch } from './services/prematchScheduler';
 import { AppLogo } from './components/AppLogo';
 import { AuthGateModal } from './components/AuthGateModal';
-import { GodModeConsole } from './components/GodModeConsole';
 import { fetchSofascoreFromBrowserRelay } from './services/browserRelay';
 import { AppFooter } from './components/AppFooter';
 import {
@@ -216,15 +203,78 @@ import { SiteAnalyticsData } from './types';
 import { SearchMatchCounterBadge } from './components/SearchMatchCounterBadge';
 import { InAppUpdateModal } from './components/InAppUpdateModal';
 import { checkAppUpdate, AppReleaseInfo } from './services/appUpdateService';
-import { safeFetchJson } from './services/apiClient';
-import { UserSimulationAgentModal } from './components/UserSimulationAgentModal';
+import {
+  safeFetchJson,
+  resolveApiUrl,
+  getAdminSessionToken,
+  setAdminSessionToken,
+} from './services/apiClient';
 import { isMatchSearchMatch, getMatchTeamCodes } from './utils/teamCodes';
 import { generateMatchResultCanvas } from './utils/shareResultCanvas';
 import { ShareResultModal } from './components/ShareResultModal';
 import { OffensiveTrendSparkline } from './components/OffensiveTrendSparkline';
-import { XgFairOddsCalculatorView } from './components/XgFairOddsCalculatorView';
 import { XgDeficitProgressIndicator } from './components/XgDeficitProgressIndicator';
 import { isXgDeficitStrategyRule } from './utils/xgCalculator';
+
+// Lazy-loaded heavy tabs & modal chunks (code-splitting to shrink initial bundle)
+const ProofOfWinShareModal = lazy(() =>
+  import('./components/ProofOfWinShareModal').then((m) => ({ default: m.ProofOfWinShareModal }))
+);
+const FilterBacktestModal = lazy(() =>
+  import('./components/FilterBacktestModal').then((m) => ({ default: m.FilterBacktestModal }))
+);
+const BacktestingView = lazy(() =>
+  import('./components/BacktestingView').then((m) => ({ default: m.BacktestingView }))
+);
+const AIAnalystModal = lazy(() =>
+  import('./components/AIAnalystModal').then((m) => ({ default: m.AIAnalystModal }))
+);
+const PersonalCabinetView = lazy(() =>
+  import('./components/PersonalCabinetView').then((m) => ({ default: m.PersonalCabinetView }))
+);
+const AdvertiserCabinetView = lazy(() =>
+  import('./components/AdvertiserCabinetView').then((m) => ({ default: m.AdvertiserCabinetView }))
+);
+const PrematchScannerView = lazy(() =>
+  import('./components/PrematchScannerView').then((m) => ({ default: m.PrematchScannerView }))
+);
+const AIStrategySynthesizerModal = lazy(() =>
+  import('./components/AIStrategySynthesizerModal').then((m) => ({ default: m.AIStrategySynthesizerModal }))
+);
+const EducationGuideView = lazy(() =>
+  import('./components/EducationGuideView').then((m) => ({ default: m.EducationGuideView }))
+);
+const StrategyMarketplaceModal = lazy(() =>
+  import('./components/StrategyMarketplaceModal').then((m) => ({ default: m.StrategyMarketplaceModal }))
+);
+const BankrollTrackerModal = lazy(() =>
+  import('./components/BankrollTrackerModal').then((m) => ({ default: m.BankrollTrackerModal }))
+);
+const OddsMovementRadarModal = lazy(() =>
+  import('./components/OddsMovementRadarModal').then((m) => ({ default: m.OddsMovementRadarModal }))
+);
+const MatchMomentumRadarModal = lazy(() =>
+  import('./components/MatchMomentumRadarModal').then((m) => ({ default: m.MatchMomentumRadarModal }))
+);
+const StrategyAuditLogModal = lazy(() =>
+  import('./components/StrategyAuditLogModal').then((m) => ({ default: m.StrategyAuditLogModal }))
+);
+const GodModeConsole = lazy(() =>
+  import('./components/GodModeConsole').then((m) => ({ default: m.GodModeConsole }))
+);
+const UserSimulationAgentModal = lazy(() =>
+  import('./components/UserSimulationAgentModal').then((m) => ({ default: m.UserSimulationAgentModal }))
+);
+const XgFairOddsCalculatorView = lazy(() =>
+  import('./components/XgFairOddsCalculatorView').then((m) => ({ default: m.XgFairOddsCalculatorView }))
+);
+
+const LazyViewFallback: React.FC = () => (
+  <div className="flex items-center justify-center py-12 px-4 text-xs text-slate-400">
+    <span className="inline-block h-4 w-4 mr-2 rounded-full border-2 border-emerald-500/40 border-t-emerald-400 animate-spin" />
+    Загрузка модуля...
+  </div>
+);
 
 // Real signals start clean - no synthetic dummy seed alerts
 const INITIAL_SIGNALS: SignalAlert[] = [];
@@ -2165,6 +2215,7 @@ export default function App() {
   const handleLogout = () => {
     setIsAuthenticated(false);
     localStorage.removeItem('footbalmonitor_authenticated');
+    setAdminSessionToken(null);
   };
 
   const handleSendTestBotMessage = async (bot: TelegramBotProfile) => {
@@ -2725,21 +2776,116 @@ export default function App() {
     [selectedSport, triggerTgHaptic]
   );
 
+  // Shared handler for applying live match batch from REST or SSE stream
+  const applyLiveBatch = useCallback(
+    (data: any, targetSport: SportType | 'all', requestedSource: DataSourceType) => {
+      if (!data || !data.ok || !Array.isArray(data.matches) || data.matches.length === 0) return;
+      lastStatsReceivedTimestampRef.current = Date.now();
+
+      setMatches((prev) => {
+        const updated = data.matches.map((newM: Match) => {
+          const prevM = prev.find((m) => m.id === newM.id);
+          return enrichMatchWithOddsTracker(newM, prevM);
+        });
+        let combinedPool: Match[];
+        if (targetSport !== 'all') {
+          const otherSports = prev.filter((m) => !m.id.startsWith('m-') && (m.sport || inferSportFromMatch(m)) !== targetSport);
+          combinedPool = [...updated, ...otherSports];
+        } else {
+          combinedPool = updated;
+        }
+        const seen = new Set<string>();
+        const deduped: Match[] = [];
+        for (const m of combinedPool) {
+          if (!seen.has(m.id)) {
+            seen.add(m.id);
+            deduped.push(m);
+          }
+        }
+        try {
+          saveMatchesToAccumulatedLiveDB(deduped);
+        } catch {}
+        return deduped;
+      });
+      setLastFetchedAt(data.fetchedAt || new Date().toLocaleTimeString('ru-RU'));
+      setDataSourceError(null);
+
+      if (data.fallbackUsed && isDeveloper) {
+        setDataSourceFallbackInfo({
+          fallbackUsed: true,
+          requestedSource,
+          actualSource: data.actualSource || 'Резервный источник',
+          reason: data.fallbackReason,
+        });
+      } else {
+        setDataSourceFallbackInfo(null);
+      }
+    },
+    [isDeveloper]
+  );
+
+  const [isSseConnected, setIsSseConnected] = useState(false);
+
   // Initial load of real matches across all sports
   useEffect(() => {
     fetchLiveMatchesFromSource(dataSourceConfig.activeSource, 'all');
   }, [dataSourceConfig.activeSource]);
 
-  // Periodic auto-refresh for real live matches across all sports
+  // Real-time Server-Sent Events (SSE) live stream subscription
+  useEffect(() => {
+    if (!dataSourceConfig.autoRefresh || !isMonitoringActive || typeof EventSource === 'undefined') {
+      setIsSseConnected(false);
+      return;
+    }
+
+    const src = dataSourceConfig.activeSource;
+    const nodeCodeMap: Record<string, string> = {
+      flashscore: 'node_a',
+      fonbet: 'node_b',
+      '1xbet': 'node_c',
+    };
+    const adminToken = getAdminSessionToken();
+    const sseQuery = isDeveloper
+      ? `?source=${src}&sport=all&dev=1${adminToken ? `&admin_token=${encodeURIComponent(adminToken)}` : ''}`
+      : `?src_code=${nodeCodeMap[src] || 'node_a'}&sport=all`;
+
+    let closed = false;
+    const eventSource = new EventSource(resolveApiUrl(`/api/live/sse${sseQuery}`));
+
+    eventSource.addEventListener('connected', () => {
+      if (!closed) setIsSseConnected(true);
+    });
+
+    eventSource.addEventListener('matches', (event: MessageEvent) => {
+      if (closed) return;
+      try {
+        const parsed = JSON.parse(event.data);
+        applyLiveBatch(parsed, 'all', src);
+      } catch {}
+    });
+
+    eventSource.onerror = () => {
+      if (!closed) setIsSseConnected(false);
+    };
+
+    return () => {
+      closed = true;
+      setIsSseConnected(false);
+      eventSource.close();
+    };
+  }, [dataSourceConfig.activeSource, dataSourceConfig.autoRefresh, isMonitoringActive, isDeveloper, applyLiveBatch]);
+
+  // Fallback periodic polling (runs slower when SSE is connected, full cadence otherwise)
   useEffect(() => {
     if (dataSourceConfig.autoRefresh && isMonitoringActive) {
-      const intervalMs = Math.max(15, dataSourceConfig.refreshIntervalSeconds || 25) * 1000;
+      const baseMs = Math.max(15, dataSourceConfig.refreshIntervalSeconds || 25) * 1000;
+      const intervalMs = isSseConnected ? Math.max(45000, baseMs * 2) : baseMs;
       const timer = setInterval(() => {
         fetchLiveMatchesFromSource(dataSourceConfig.activeSource, 'all');
       }, intervalMs);
       return () => clearInterval(timer);
     }
-  }, [dataSourceConfig.activeSource, dataSourceConfig.autoRefresh, dataSourceConfig.refreshIntervalSeconds, isMonitoringActive]);
+  }, [dataSourceConfig.activeSource, dataSourceConfig.autoRefresh, dataSourceConfig.refreshIntervalSeconds, isMonitoringActive, isSseConnected]);
 
   // Automatic source rotation watchdog: changes source every 30 seconds if statistics are not received
   useEffect(() => {
@@ -4848,9 +4994,9 @@ export default function App() {
     const presetBase =
       EXPANDED_DEFAULT_FILTERS.find((f) => f.id === 'strat-xg-deficit-trap-62-76') || {
         id: 'strat-xg-deficit-trap-62-76',
-        name: "📐 xG-Долг и Регрессия Давления 70'–76' (Value Пуассона)",
+        name: "📐 xG-Долг и Регрессия Давления 70'–76' (Чистый штурм)",
         description:
-          "70-76' мин, разница в счёте ≤ 1 гол, накопленный xG-долг (xG - Счёт ≥ 0.90), удары в створ ≥ 7 и живой штурм опасных атак (≥ 45).",
+          "70-76' мин, строго 0:0/0:1/1:1 (или 1:0 фав.), xG-долг ≥ 0.90, xG/удар ≥ 0.105, точность ≥ 34%, IPT ≥ 2.55, угловые ≥ 6, прематч ТБ 2.5 ≤ 1.98, кэф от 1.65.",
         category: 'goals' as FilterCategory,
         ruleType: 'LIVE' as const,
         sport: 'football' as SportType,
@@ -4859,12 +5005,19 @@ export default function App() {
         maxMinute: 76,
         scoreCondition: 'ANY' as ScoreCondition,
         maxScoreDiff: 1,
+        requireStrictXgScoreScenario: true,
         minXgOverScoreDiff: 0.9,
+        minXgPerShot: 0.105,
+        minShotsOnTargetRatio: 0.34,
         minShotsOnTargetTotal: 7,
         minDangerousAttacksTotal: 45,
+        minTotalCorners: 6,
+        minModelIpt: 2.55,
+        maxPrematchOver25Odds: 1.98,
+        minDefenseFatigueIndex: 52,
         excludeYouthAndWomen: true,
-        targetMarket: 'ТБ (+0.5 от текущего счёта) / Следующий гол (~1.88)',
-        defaultOdds: 1.88,
+        targetMarket: 'ТБ (+0.5 от счёта) / ИТБ давящей команды (~1.72, от 1.65)',
+        defaultOdds: 1.72,
         telegramEnabled: true,
         color: 'emerald',
       };
@@ -4899,9 +5052,16 @@ export default function App() {
         maxMinute: 76,
         scoreCondition: 'ANY',
         maxScoreDiff: 1,
+        requireStrictXgScoreScenario: true,
         minXgOverScoreDiff: 0.9,
+        minXgPerShot: 0.105,
+        minShotsOnTargetRatio: 0.34,
         minShotsOnTargetTotal: 7,
         minDangerousAttacksTotal: 45,
+        minTotalCorners: 6,
+        minModelIpt: 2.55,
+        maxPrematchOver25Odds: 1.98,
+        minDefenseFatigueIndex: 52,
         excludeYouthAndWomen: true,
         targetMarket: presetBase.targetMarket,
         defaultOdds: presetBase.defaultOdds,
@@ -6191,24 +6351,26 @@ export default function App() {
 
         {/* Developer GOD MODE Console (Visible only when Creator/God is logged in) */}
         {(currentUser.role === 'god' || currentUser.username === 'developer_god' || currentUser.plan === 'GOD_MODE') && (
-          <GodModeConsole
-            currentUser={currentUser}
-            allUsers={allUsers}
-            matches={matches}
-            filters={filters}
-            onSetMatches={setMatches}
-            onSetFilters={setFilters}
-            onUpdateCurrentUser={handleUpdateCurrentUser}
-            dataSourceConfig={dataSourceConfig}
-            onSwitchDataSource={handleManualSwitchDataSource}
-            onOpenDataSourcesModal={() => setIsDataSourcesModalOpen(true)}
-            onSendTestBroadcast={async (message: string) => {
-              const res = await sendTelegramMessage(message, true, { force: true });
-              if (!res.ok) {
-                throw new Error(res.error || 'Ошибка отправки в Telegram');
-              }
-            }}
-          />
+          <Suspense fallback={<LazyViewFallback />}>
+            <GodModeConsole
+              currentUser={currentUser}
+              allUsers={allUsers}
+              matches={matches}
+              filters={filters}
+              onSetMatches={setMatches}
+              onSetFilters={setFilters}
+              onUpdateCurrentUser={handleUpdateCurrentUser}
+              dataSourceConfig={dataSourceConfig}
+              onSwitchDataSource={handleManualSwitchDataSource}
+              onOpenDataSourcesModal={() => setIsDataSourcesModalOpen(true)}
+              onSendTestBroadcast={async (message: string) => {
+                const res = await sendTelegramMessage(message, true, { force: true });
+                if (!res.ok) {
+                  throw new Error(res.error || 'Ошибка отправки в Telegram');
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Status Bar */}
@@ -8011,6 +8173,9 @@ export default function App() {
                   {/* Recharts Mini xG Progress Chart (selectedMatch.stats.xg) */}
                   <MatchMiniXgProgressChart match={selectedMatch} />
 
+                  {/* Recharts Real-Time xG Superiority: Actual Score vs Expected Goals */}
+                  <MatchXgSuperiorityChart match={selectedMatch} />
+
                   {/* Recharts In-Depth Cumulative xG Timeline & Danger Moments Analysis (Linear & Bar Toggle) */}
                   <MatchXgTimelineChart match={selectedMatch} />
 
@@ -8361,42 +8526,44 @@ export default function App() {
                 onRestoreAllStrategies={handleRestoreAllStrategies}
               />
             ) : filterViewMode === 'prematch' ? (
-              <PrematchScannerView
-                matches={matches}
-                filters={filters}
-                selectedSport={selectedSport}
-                userBots={currentUser?.telegramBots}
-                onOpenCreateFilter={(initial) => {
-                  setEditingFilter({
-                    id: `custom-prematch-${Date.now()}`,
-                    name: initial?.name || 'Прематч: Анализ дня',
-                    description: initial?.description || 'Отбор матчей по котировкам и сериям',
-                    category: 'goals',
-                    ruleType: 'PREMATCH',
-                    sport: (selectedSport === 'all' ? 'football' : selectedSport) as SportType,
-                    enabled: true,
-                    minMinute: 0,
-                    maxMinute: 10,
-                    scoreCondition: 'ANY',
-                    prematchAnalysisEnabled: true,
-                    prematchAlertDailyTime: initial?.prematchAlertDailyTime || '10:00',
-                    prematchMinOddsOver25: initial?.prematchMinOddsOver25 ?? 1.55,
-                    prematchMaxOddsOver25: initial?.prematchMaxOddsOver25 ?? 1.95,
-                    prematchH2hOver25MinHits: initial?.prematchH2hOver25MinHits ?? 3,
-                    prematchTeam1Over25MinHits: 3,
-                    prematchTeam2Over25MinHits: 3,
-                    prematchNotifyOnceDaily: true,
-                    targetMarket: initial?.targetMarket || 'ТБ 2.5',
-                    telegramEnabled: true,
-                    color: 'sky',
-                  });
-                  setIsFilterModalOpen(true);
-                }}
-                onSendTelegramAlert={async (text, botId) => {
-                  await sendTelegramMessage(text, true, { botToken: botId });
-                  return true;
-                }}
-              />
+              <Suspense fallback={<LazyViewFallback />}>
+                <PrematchScannerView
+                  matches={matches}
+                  filters={filters}
+                  selectedSport={selectedSport}
+                  userBots={currentUser?.telegramBots}
+                  onOpenCreateFilter={(initial) => {
+                    setEditingFilter({
+                      id: `custom-prematch-${Date.now()}`,
+                      name: initial?.name || 'Прематч: Анализ дня',
+                      description: initial?.description || 'Отбор матчей по котировкам и сериям',
+                      category: 'goals',
+                      ruleType: 'PREMATCH',
+                      sport: (selectedSport === 'all' ? 'football' : selectedSport) as SportType,
+                      enabled: true,
+                      minMinute: 0,
+                      maxMinute: 10,
+                      scoreCondition: 'ANY',
+                      prematchAnalysisEnabled: true,
+                      prematchAlertDailyTime: initial?.prematchAlertDailyTime || '10:00',
+                      prematchMinOddsOver25: initial?.prematchMinOddsOver25 ?? 1.55,
+                      prematchMaxOddsOver25: initial?.prematchMaxOddsOver25 ?? 1.95,
+                      prematchH2hOver25MinHits: initial?.prematchH2hOver25MinHits ?? 3,
+                      prematchTeam1Over25MinHits: 3,
+                      prematchTeam2Over25MinHits: 3,
+                      prematchNotifyOnceDaily: true,
+                      targetMarket: initial?.targetMarket || 'ТБ 2.5',
+                      telegramEnabled: true,
+                      color: 'sky',
+                    });
+                    setIsFilterModalOpen(true);
+                  }}
+                  onSendTelegramAlert={async (text, botId) => {
+                    await sendTelegramMessage(text, true, { botToken: botId });
+                    return true;
+                  }}
+                />
+              </Suspense>
             ) : (
               <>
                 {/* Quick Strategy Templates Banner */}
@@ -10271,18 +10438,20 @@ export default function App() {
 
         {/* Tab 4: Backtesting & ROI Laboratory */}
         {activeTab === 'backtest' && (
-          <BacktestingView
-            filters={filters}
-            isDeveloper={isDeveloper}
-            onSelectFilterToEdit={(rule) => {
-              if (rule.isPreset && !isDeveloper) {
-                setLockedPresetNotice(rule);
-              } else {
-                setEditingFilter(rule);
-                setIsFilterModalOpen(true);
-              }
-            }}
-          />
+          <Suspense fallback={<LazyViewFallback />}>
+            <BacktestingView
+              filters={filters}
+              isDeveloper={isDeveloper}
+              onSelectFilterToEdit={(rule) => {
+                if (rule.isPreset && !isDeveloper) {
+                  setLockedPresetNotice(rule);
+                } else {
+                  setEditingFilter(rule);
+                  setIsFilterModalOpen(true);
+                }
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Tab 5: Telegram Settings & Preview */}
@@ -11048,75 +11217,56 @@ export default function App() {
 
         {/* Tab 6: Personal Cabinet & Multi-Bot Management */}
         {activeTab === 'cabinet' && (
-          <PersonalCabinetView
-            currentUser={currentUser}
-            allUsers={allUsers}
-            userFilters={filters}
-            ads={ads}
-            currentTheme={theme}
-            onToggleTheme={toggleTheme}
-            onSetTheme={setTheme}
-            onSelectUser={handleSelectUser}
-            onUpdateCurrentUser={handleUpdateCurrentUser}
-            onCreateUser={handleCreateUser}
-            onSaveFilters={setFilters}
-            onNavigateToFilters={() => setActiveTab('filters')}
-            onOpenFilterModal={(f?: FilterRule) => {
-              setEditingFilter(f || null);
-              setIsFilterModalOpen(true);
-            }}
-            onSendTestBotMessage={handleSendTestBotMessage}
-            onLogout={handleLogout}
-            dataSourceConfig={dataSourceConfig}
-            onSwitchDataSource={handleManualSwitchDataSource}
-            onOpenDataSourcesModal={() => setIsDataSourcesModalOpen(true)}
-            onRestoreAllStrategies={handleRestoreAllStrategies}
-          />
+          <Suspense fallback={<LazyViewFallback />}>
+            <PersonalCabinetView
+              currentUser={currentUser}
+              allUsers={allUsers}
+              userFilters={filters}
+              ads={ads}
+              currentTheme={theme}
+              onToggleTheme={toggleTheme}
+              onSetTheme={setTheme}
+              onSelectUser={handleSelectUser}
+              onUpdateCurrentUser={handleUpdateCurrentUser}
+              onCreateUser={handleCreateUser}
+              onSaveFilters={setFilters}
+              onNavigateToFilters={() => setActiveTab('filters')}
+              onOpenFilterModal={(f?: FilterRule) => {
+                setEditingFilter(f || null);
+                setIsFilterModalOpen(true);
+              }}
+              onSendTestBotMessage={handleSendTestBotMessage}
+              onLogout={handleLogout}
+              dataSourceConfig={dataSourceConfig}
+              onSwitchDataSource={handleManualSwitchDataSource}
+              onOpenDataSourcesModal={() => setIsDataSourcesModalOpen(true)}
+              onRestoreAllStrategies={handleRestoreAllStrategies}
+            />
+          </Suspense>
         )}
 
         {/* Tab 7: Advertiser Cabinet & Yandex Metrika Analytics */}
         {activeTab === 'advertiser' && (
-          <AdvertiserCabinetView
-            analytics={analytics}
-            onUpdateAnalytics={(updated) => setAnalytics(updated)}
-            ads={ads}
-            onUpdateAds={handleUpdateAds}
-          />
+          <Suspense fallback={<LazyViewFallback />}>
+            <AdvertiserCabinetView
+              analytics={analytics}
+              onUpdateAnalytics={(updated) => setAnalytics(updated)}
+              ads={ads}
+              onUpdateAds={handleUpdateAds}
+            />
+          </Suspense>
         )}
 
         {/* Tab 8: Educational Interactive Guide for Beginners (Filters & Cards) */}
         {activeTab === 'education' && (
-          <EducationGuideView
-            onNavigateTab={(tab) => setActiveTab(tab)}
-            onApplyPresetFilter={(preset) => {
-              const newRule: FilterRule = {
-                id: `custom-edu-${Date.now()}`,
-                name: preset.name || 'Обучающий алгоритм',
-                description: preset.description || 'Создан на основе интерактивного обучения',
-                category: preset.category || 'goals',
-                ruleType: preset.ruleType || 'LIVE',
-                enabled: true,
-                telegramEnabled: true,
-                minMinute: preset.minMinute ?? 75,
-                maxMinute: preset.maxMinute ?? 90,
-                scoreCondition: preset.scoreCondition || 'ANY',
-                minDangerousAttacksDiff: preset.minDangerousAttacksDiff,
-                minTotalShots: preset.minTotalShots,
-                minShotsOnTargetTotal: preset.minShotsOnTargetTotal,
-                minXgTotal: preset.minXgTotal,
-                targetMarket: preset.targetMarket,
-                color: preset.color || 'emerald',
-                userId: currentUser.id,
-              };
-              handleSaveFilter(newRule);
-              setActiveTab('filters');
-            }}
-            onOpenFilterBuilder={(preset) => {
-              if (preset) {
-                setEditingFilter({
+          <Suspense fallback={<LazyViewFallback />}>
+            <EducationGuideView
+              onNavigateTab={(tab) => setActiveTab(tab)}
+              onApplyPresetFilter={(preset) => {
+                const newRule: FilterRule = {
                   id: `custom-edu-${Date.now()}`,
-                  name: preset.name || 'Новый алгоритм',
-                  description: preset.description || 'Настроен по обучающему материалу',
+                  name: preset.name || 'Обучающий алгоритм',
+                  description: preset.description || 'Создан на основе интерактивного обучения',
                   category: preset.category || 'goals',
                   ruleType: preset.ruleType || 'LIVE',
                   enabled: true,
@@ -11131,23 +11281,50 @@ export default function App() {
                   targetMarket: preset.targetMarket,
                   color: preset.color || 'emerald',
                   userId: currentUser.id,
-                });
-              } else {
-                setEditingFilter(null);
-              }
-              setIsFilterModalOpen(true);
-            }}
-          />
+                };
+                handleSaveFilter(newRule);
+                setActiveTab('filters');
+              }}
+              onOpenFilterBuilder={(preset) => {
+                if (preset) {
+                  setEditingFilter({
+                    id: `custom-edu-${Date.now()}`,
+                    name: preset.name || 'Новый алгоритм',
+                    description: preset.description || 'Настроен по обучающему материалу',
+                    category: preset.category || 'goals',
+                    ruleType: preset.ruleType || 'LIVE',
+                    enabled: true,
+                    telegramEnabled: true,
+                    minMinute: preset.minMinute ?? 75,
+                    maxMinute: preset.maxMinute ?? 90,
+                    scoreCondition: preset.scoreCondition || 'ANY',
+                    minDangerousAttacksDiff: preset.minDangerousAttacksDiff,
+                    minTotalShots: preset.minTotalShots,
+                    minShotsOnTargetTotal: preset.minShotsOnTargetTotal,
+                    minXgTotal: preset.minXgTotal,
+                    targetMarket: preset.targetMarket,
+                    color: preset.color || 'emerald',
+                    userId: currentUser.id,
+                  });
+                } else {
+                  setEditingFilter(null);
+                }
+                setIsFilterModalOpen(true);
+              }}
+            />
+          </Suspense>
         )}
 
         {/* Tab 9 (Hidden Utility Lead-Magnet): xG FairOdds & Value Calculator */}
         {activeTab === 'xg-calculator' && (
-          <XgFairOddsCalculatorView
-            matches={matches}
-            isAuthenticated={isAuthenticated}
-            onNavigateToScanner={() => setActiveTab('matches')}
-            onActivateStrategyInScanner={handleActivateXgCalculatorStrategy}
-          />
+          <Suspense fallback={<LazyViewFallback />}>
+            <XgFairOddsCalculatorView
+              matches={matches}
+              isAuthenticated={isAuthenticated}
+              onNavigateToScanner={() => setActiveTab('matches')}
+              onActivateStrategyInScanner={handleActivateXgCalculatorStrategy}
+            />
+          </Suspense>
         )}
 
         {/* Filter Builder & Editor Modal */}
@@ -11261,209 +11438,258 @@ export default function App() {
           </div>
         )}
 
-        {/* AI Strategy Synthesizer Modal (VIP / Max Plan Feature - No VPN) */}
-        <AIStrategySynthesizerModal
-          isOpen={isAISynthesizerOpen}
-          onClose={() => setIsAISynthesizerOpen(false)}
-          currentUser={currentUser}
-          onSaveStrategy={(newRule, activateImmediately) => {
-            const ruleWithUser: FilterRule = {
-              ...newRule,
-              userId: currentUser.id,
-              enabled: activateImmediately !== undefined ? activateImmediately : true,
-            };
-            handleSaveFilter(ruleWithUser);
-          }}
-          onOpenInBuilder={(rule) => {
-            setEditingFilter(rule);
-            setIsFilterModalOpen(true);
-          }}
-          onUpgradePlan={() => {
-            setActiveTab('cabinet');
-          }}
-        />
+        {/* Lazy-mounted heavy modals: chunks load strictly on demand when opened */}
+        <Suspense fallback={null}>
+          {/* AI Strategy Synthesizer Modal (VIP / Max Plan Feature - No VPN) */}
+          {isAISynthesizerOpen && (
+            <AIStrategySynthesizerModal
+              isOpen={isAISynthesizerOpen}
+              onClose={() => setIsAISynthesizerOpen(false)}
+              currentUser={currentUser}
+              onSaveStrategy={(newRule, activateImmediately) => {
+                const ruleWithUser: FilterRule = {
+                  ...newRule,
+                  userId: currentUser.id,
+                  enabled: activateImmediately !== undefined ? activateImmediately : true,
+                };
+                handleSaveFilter(ruleWithUser);
+              }}
+              onOpenInBuilder={(rule) => {
+                setEditingFilter(rule);
+                setIsFilterModalOpen(true);
+              }}
+              onUpgradePlan={() => {
+                setActiveTab('cabinet');
+              }}
+            />
+          )}
 
-        {/* AI Match Analyst in 1 Click Modal */}
-        <AIAnalystModal
-          isOpen={isAIModalOpen}
-          match={aiTargetMatch || selectedMatch}
-          pressureAnalysis={
-            aiTargetMatch
-              ? calculatePressureAnalysis(aiTargetMatch)
-              : selectedMatch
-              ? calculatePressureAnalysis(selectedMatch)
-              : undefined
-          }
-          telegramConfig={telegramConfig}
-          onClose={() => {
-            setIsAIModalOpen(false);
-            setAiTargetMatch(null);
-          }}
-          onSendTelegramMessage={async (textHtml) => {
-            const res = await sendTelegramMessage(textHtml, false);
-            return {
-              ok: res.ok,
-              messageId: res.messageId,
-              error: res.error,
-            };
-          }}
-        />
+          {/* AI Match Analyst in 1 Click Modal */}
+          {isAIModalOpen && (
+            <AIAnalystModal
+              isOpen={isAIModalOpen}
+              match={aiTargetMatch || selectedMatch}
+              pressureAnalysis={
+                aiTargetMatch
+                  ? calculatePressureAnalysis(aiTargetMatch)
+                  : selectedMatch
+                  ? calculatePressureAnalysis(selectedMatch)
+                  : undefined
+              }
+              telegramConfig={telegramConfig}
+              onClose={() => {
+                setIsAIModalOpen(false);
+                setAiTargetMatch(null);
+              }}
+              onSendTelegramMessage={async (textHtml) => {
+                const res = await sendTelegramMessage(textHtml, false);
+                return {
+                  ok: res.ok,
+                  messageId: res.messageId,
+                  error: res.error,
+                };
+              }}
+            />
+          )}
 
-        {/* Data Sources & Real Match Feed Modal */}
-        <DataSourcesModal
-          isOpen={isDataSourcesModalOpen}
-          onClose={() => setIsDataSourcesModalOpen(false)}
-          config={dataSourceConfig}
-          onUpdateConfig={(newConfig) => {
-            lastStatsReceivedTimestampRef.current = Date.now();
-            setDataSourceConfig(newConfig);
-            fetchLiveMatchesFromSource(newConfig.activeSource, selectedSport);
-          }}
-          activeMatchesCount={matches.length}
-          onRefreshMatches={async () => {
-            lastStatsReceivedTimestampRef.current = Date.now();
-            await fetchLiveMatchesFromSource(dataSourceConfig.activeSource, selectedSport);
-          }}
-          isRefreshing={isRefreshingMatches}
-          lastFetchedAt={lastFetchedAt}
-        />
-
-        {/* Single Filter Deep Backtest Modal (1000+ Matches & Live Accumulated) */}
-        <FilterBacktestModal
-          filter={backtestModalFilter}
-          isOpen={isBacktestModalOpen}
-          liveMatchesCount={matches.length}
-          isDeveloper={isDeveloper}
-          onClose={() => {
-            setIsBacktestModalOpen(false);
-            setBacktestModalFilter(null);
-          }}
-          onToggleEnableFilter={(filterId) => {
-            setFilters((prev) =>
-              prev.map((f) => (f.id === filterId ? { ...f, enabled: !f.enabled } : f))
-            );
-          }}
-          onOpenEditFilter={(filterToEdit) => {
-            if (filterToEdit.isPreset && !isDeveloper) {
-              setLockedPresetNotice(filterToEdit);
-              return;
-            }
-            setIsBacktestModalOpen(false);
-            setEditingFilter(filterToEdit);
-            setIsFilterModalOpen(true);
-          }}
-        />
-
-        {/* Strategy Marketplace Modal */}
-        <StrategyMarketplaceModal
-          isOpen={isMarketplaceOpen}
-          onClose={() => setIsMarketplaceOpen(false)}
-          userFilters={filters}
-          currentUserId={currentUser.id}
-          onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
-          onImportStrategy={(newFilter) => {
-            setFilters((prev) => [newFilter, ...prev]);
-            alert(`Стратегия «${newFilter.name}» успешно добавлена в ваши алгоритмы!`);
-          }}
-        />
-
-        {/* Proof of Win Public Audit Modal */}
-        <ProofOfWinModal
-          isOpen={isProofOfWinOpen}
-          onClose={() => setIsProofOfWinOpen(false)}
-          onShareProof={handleShareProof}
-          onActivateTopStrategies={handleActivateNoviceSafeTop3}
-        />
-
-        {/* Strategy Execution Audit Log Modal */}
-        <StrategyAuditLogModal
-          isOpen={isStrategyAuditLogOpen}
-          onClose={() => setIsStrategyAuditLogOpen(false)}
-        />
-
-        {/* Viral Proof-of-Win Share Card Modal */}
-        <ProofOfWinShareModal
-          isOpen={isProofShareOpen}
-          onClose={() => {
-            setIsProofShareOpen(false);
-            setProofToShare(null);
-          }}
-          proof={proofToShare}
-        />
-
-        {/* Branded Canvas Match Result Share Modal */}
-        {shareResultMatch && (
-          <ShareResultModal
-            isOpen={isShareResultModalOpen}
-            onClose={() => setIsShareResultModalOpen(false)}
-            match={shareResultMatch}
-            imageDataUrl={shareResultDataUrl}
-            imageBlob={shareResultBlob}
+          {/* Data Sources & Real Match Feed Modal */}
+          <DataSourcesModal
+            isOpen={isDataSourcesModalOpen}
+            onClose={() => setIsDataSourcesModalOpen(false)}
+            config={dataSourceConfig}
+            onUpdateConfig={(newConfig) => {
+              lastStatsReceivedTimestampRef.current = Date.now();
+              setDataSourceConfig(newConfig);
+              fetchLiveMatchesFromSource(newConfig.activeSource, selectedSport);
+            }}
+            activeMatchesCount={matches.length}
+            onRefreshMatches={async () => {
+              lastStatsReceivedTimestampRef.current = Date.now();
+              await fetchLiveMatchesFromSource(dataSourceConfig.activeSource, selectedSport);
+            }}
+            isRefreshing={isRefreshingMatches}
+            lastFetchedAt={lastFetchedAt}
           />
-        )}
 
-        {/* Creators Gamification Leaderboard Modal */}
-        <LeaderboardModal
-          isOpen={isLeaderboardOpen}
-          onClose={() => setIsLeaderboardOpen(false)}
-          onOpenMarketplace={() => {
-            setIsLeaderboardOpen(false);
-            setIsMarketplaceOpen(true);
-          }}
-        />
+          {/* Single Filter Deep Backtest Modal (1000+ Matches & Live Accumulated) */}
+          {isBacktestModalOpen && (
+            <FilterBacktestModal
+              filter={backtestModalFilter}
+              isOpen={isBacktestModalOpen}
+              liveMatchesCount={matches.length}
+              isDeveloper={isDeveloper}
+              onClose={() => {
+                setIsBacktestModalOpen(false);
+                setBacktestModalFilter(null);
+              }}
+              onToggleEnableFilter={(filterId) => {
+                setFilters((prev) =>
+                  prev.map((f) => (f.id === filterId ? { ...f, enabled: !f.enabled } : f))
+                );
+              }}
+              onOpenEditFilter={(filterToEdit) => {
+                if (filterToEdit.isPreset && !isDeveloper) {
+                  setLockedPresetNotice(filterToEdit);
+                  return;
+                }
+                setIsBacktestModalOpen(false);
+                setEditingFilter(filterToEdit);
+                setIsFilterModalOpen(true);
+              }}
+            />
+          )}
 
-        {/* Bankroll & Virtual Bet Tracker Modal */}
-        <BankrollTrackerModal
-          isOpen={isBankrollOpen}
-          onClose={() => setIsBankrollOpen(false)}
-        />
+          {/* Strategy Marketplace Modal */}
+          {isMarketplaceOpen && (
+            <StrategyMarketplaceModal
+              isOpen={isMarketplaceOpen}
+              onClose={() => setIsMarketplaceOpen(false)}
+              userFilters={filters}
+              currentUserId={currentUser.id}
+              onOpenLeaderboard={() => setIsLeaderboardOpen(true)}
+              onImportStrategy={(newFilter) => {
+                setFilters((prev) => [newFilter, ...prev]);
+                alert(`Стратегия «${newFilter.name}» успешно добавлена в ваши алгоритмы!`);
+              }}
+            />
+          )}
 
-        {/* Odds Movement & Smart Money Radar Modal */}
-        <OddsMovementRadarModal
-          isOpen={isOddsRadarOpen}
-          onClose={() => setIsOddsRadarOpen(false)}
-          matches={matches}
-          onRefreshMatches={() => fetchLiveMatchesFromSource()}
-          isRefreshing={isRefreshingMatches}
-          onCreateFilterFromAnomaly={(template) => {
-            setEditingFilter({
-              ...createCleanBlankFilter(currentUser.id),
-              ...template,
-            });
-            setIsFilterModalOpen(true);
-          }}
-          onSendTelegramAlert={async (msg) => {
-            const res = await sendTelegramMessage(msg, false);
-            return res.ok;
-          }}
-        />
+          {/* Proof of Win Public Audit Modal */}
+          <ProofOfWinModal
+            isOpen={isProofOfWinOpen}
+            onClose={() => setIsProofOfWinOpen(false)}
+            onShareProof={handleShareProof}
+            onActivateTopStrategies={handleActivateNoviceSafeTop3}
+          />
 
-        {/* Innovation 1: AI Real-Time Momentum Radar & 10-Minute Goal Probability Modal */}
-        <MatchMomentumRadarModal
-          isOpen={isMomentumRadarOpen}
-          onClose={() => setIsMomentumRadarOpen(false)}
-          matches={matches}
-          selectedMatch={selectedMatch}
-          onSelectMatch={(m) => setSelectedMatchId(m.id)}
-          filters={filters}
-          onTriggerFilterAlert={async (filter, match) => {
-            const analysis = calculatePressureAnalysis(match);
-            const alertText = formatExtendedTelegramAlert(match, filter, analysis, undefined, isDeveloper);
-            const res = await sendTelegramMessage(alertText, false);
-            if (res.ok) {
-              alert('Сигнал успешно отправлен в Telegram!');
-            } else {
-              alert(`Ошибка отправки: ${res.error}`);
-            }
-          }}
-        />
+          {/* Strategy Execution Audit Log Modal */}
+          {isStrategyAuditLogOpen && (
+            <StrategyAuditLogModal
+              isOpen={isStrategyAuditLogOpen}
+              onClose={() => setIsStrategyAuditLogOpen(false)}
+            />
+          )}
 
-        {/* PWA Paywall for Standalone Mode: "Pwa приложения могут пользоваться только подписчики у которых оплачена подписка" */}
-        {isInPwaStandalone && !isPaidUser && !isDeveloper && (
-          <PwaSubscriptionPaywall
+          {/* Viral Proof-of-Win Share Card Modal (lazy-loads html2canvas on demand) */}
+          {isProofShareOpen && (
+            <ProofOfWinShareModal
+              isOpen={isProofShareOpen}
+              onClose={() => {
+                setIsProofShareOpen(false);
+                setProofToShare(null);
+              }}
+              proof={proofToShare}
+            />
+          )}
+
+          {/* Branded Canvas Match Result Share Modal */}
+          {shareResultMatch && (
+            <ShareResultModal
+              isOpen={isShareResultModalOpen}
+              onClose={() => setIsShareResultModalOpen(false)}
+              match={shareResultMatch}
+              imageDataUrl={shareResultDataUrl}
+              imageBlob={shareResultBlob}
+            />
+          )}
+
+          {/* Creators Gamification Leaderboard Modal */}
+          <LeaderboardModal
+            isOpen={isLeaderboardOpen}
+            onClose={() => setIsLeaderboardOpen(false)}
+            onOpenMarketplace={() => {
+              setIsLeaderboardOpen(false);
+              setIsMarketplaceOpen(true);
+            }}
+          />
+
+          {/* Bankroll & Virtual Bet Tracker Modal */}
+          {isBankrollOpen && (
+            <BankrollTrackerModal
+              isOpen={isBankrollOpen}
+              onClose={() => setIsBankrollOpen(false)}
+            />
+          )}
+
+          {/* Odds Movement & Smart Money Radar Modal */}
+          {isOddsRadarOpen && (
+            <OddsMovementRadarModal
+              isOpen={isOddsRadarOpen}
+              onClose={() => setIsOddsRadarOpen(false)}
+              matches={matches}
+              onRefreshMatches={() => fetchLiveMatchesFromSource()}
+              isRefreshing={isRefreshingMatches}
+              onCreateFilterFromAnomaly={(template) => {
+                setEditingFilter({
+                  ...createCleanBlankFilter(currentUser.id),
+                  ...template,
+                });
+                setIsFilterModalOpen(true);
+              }}
+              onSendTelegramAlert={async (msg) => {
+                const res = await sendTelegramMessage(msg, false);
+                return res.ok;
+              }}
+            />
+          )}
+
+          {/* Innovation 1: AI Real-Time Momentum Radar & 10-Minute Goal Probability Modal */}
+          {isMomentumRadarOpen && (
+            <MatchMomentumRadarModal
+              isOpen={isMomentumRadarOpen}
+              onClose={() => setIsMomentumRadarOpen(false)}
+              matches={matches}
+              selectedMatch={selectedMatch}
+              onSelectMatch={(m) => setSelectedMatchId(m.id)}
+              filters={filters}
+              onTriggerFilterAlert={async (filter, match) => {
+                const analysis = calculatePressureAnalysis(match);
+                const alertText = formatExtendedTelegramAlert(match, filter, analysis, undefined, isDeveloper);
+                const res = await sendTelegramMessage(alertText, false);
+                if (res.ok) {
+                  alert('Сигнал успешно отправлен в Telegram!');
+                } else {
+                  alert(`Ошибка отправки: ${res.error}`);
+                }
+              }}
+            />
+          )}
+
+          {/* PWA Paywall for Standalone Mode: "Pwa приложения могут пользоваться только подписчики у которых оплачена подписка" */}
+          {isInPwaStandalone && !isPaidUser && !isDeveloper && (
+            <PwaSubscriptionPaywall
+              currentUser={currentUser}
+              allUsers={allUsers}
+              onSelectUser={(u) => setCurrentUserId(u.id)}
+              onUpgradePlan={(newPlan) => {
+                setAllUsers((prev) =>
+                  prev.map((u) =>
+                    u.id === currentUser.id
+                      ? {
+                          ...u,
+                          plan: newPlan,
+                          role: newPlan === 'VIP_CLUB' ? 'vip' : 'pro',
+                        }
+                      : u
+                  )
+                );
+              }}
+              onExitToBrowser={() => {
+                const url = new URL(window.location.href);
+                url.searchParams.delete('source');
+                url.searchParams.delete('mode');
+                window.history.replaceState({}, '', url.pathname + (url.search ? url.search : ''));
+                setIsInPwaStandalone(false);
+              }}
+            />
+          )}
+
+          {/* PWA Installation & Subscription Guidance Modal */}
+          <PwaInstallModal
+            isOpen={isPwaInstallModalOpen}
+            onClose={() => setIsPwaInstallModalOpen(false)}
+            isPaidUser={isPaidUser}
             currentUser={currentUser}
-            allUsers={allUsers}
-            onSelectUser={(u) => setCurrentUserId(u.id)}
             onUpgradePlan={(newPlan) => {
               setAllUsers((prev) =>
                 prev.map((u) =>
@@ -11477,53 +11703,27 @@ export default function App() {
                 )
               );
             }}
-            onExitToBrowser={() => {
-              const url = new URL(window.location.href);
-              url.searchParams.delete('source');
-              url.searchParams.delete('mode');
-              window.history.replaceState({}, '', url.pathname + (url.search ? url.search : ''));
-              setIsInPwaStandalone(false);
-            }}
           />
-        )}
 
-        {/* PWA Installation & Subscription Guidance Modal */}
-        <PwaInstallModal
-          isOpen={isPwaInstallModalOpen}
-          onClose={() => setIsPwaInstallModalOpen(false)}
-          isPaidUser={isPaidUser}
-          currentUser={currentUser}
-          onUpgradePlan={(newPlan) => {
-            setAllUsers((prev) =>
-              prev.map((u) =>
-                u.id === currentUser.id
-                  ? {
-                      ...u,
-                      plan: newPlan,
-                      role: newPlan === 'VIP_CLUB' ? 'vip' : 'pro',
-                    }
-                  : u
-              )
-            );
-          }}
-        />
+          {/* In-App Application Self-Update Modal */}
+          <InAppUpdateModal
+            isOpen={isUpdateModalOpen}
+            onClose={() => setIsUpdateModalOpen(false)}
+            onUpdateAvailable={(release) => setAvailableUpdate(release)}
+          />
 
-        {/* In-App Application Self-Update Modal */}
-        <InAppUpdateModal
-          isOpen={isUpdateModalOpen}
-          onClose={() => setIsUpdateModalOpen(false)}
-          onUpdateAvailable={(release) => setAvailableUpdate(release)}
-        />
-
-        {/* User Simulation Testing Agent (Sandboxed & Non-Intrusive) */}
-        <UserSimulationAgentModal
-          isOpen={isSimulationAgentOpen}
-          onClose={() => setIsSimulationAgentOpen(false)}
-          currentUser={currentUser}
-          allUsers={allUsers}
-          matches={matches}
-          filters={filters}
-        />
+          {/* User Simulation Testing Agent (Sandboxed & Non-Intrusive) */}
+          {isSimulationAgentOpen && (
+            <UserSimulationAgentModal
+              isOpen={isSimulationAgentOpen}
+              onClose={() => setIsSimulationAgentOpen(false)}
+              currentUser={currentUser}
+              allUsers={allUsers}
+              matches={matches}
+              filters={filters}
+            />
+          )}
+        </Suspense>
       </div>
 
       {/* Restore Right Banner pill if dismissed */}

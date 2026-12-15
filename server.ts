@@ -29,6 +29,27 @@ import {
   checkAllDataSourcesHealth,
   fetchLiveMatchesWithCascadeFallback,
 } from './server/dataSources';
+import {
+  isValidTelegramBotToken,
+  safeSecretEquals,
+  validateAuditLogPayload,
+  validateTrialRegistryPayload,
+  validateTelegramSendPayload,
+  validateTelegramEditPayload,
+  validateDataSourceTestPayload,
+  validateAiAnalyzeMatchPayload,
+  validateAiSynthesizeStrategyPayload,
+  verifyTelegramWebAppInitData,
+} from './server/validation';
+import {
+  createRateLimiter,
+  getApmSnapshot,
+  isAdminSecretConfigured,
+  issueAdminSessionToken,
+  recordServerTelemetry,
+  verifyAdminPasskey,
+  verifyAdminRequest,
+} from './server/security';
 
 dotenv.config();
 
@@ -82,12 +103,107 @@ async function startServer() {
   const app = express();
   const PORT = 3000;
 
-  app.use(express.json({ limit: '50mb' }));
-  app.use(express.urlencoded({ extended: true, limit: '50mb' }));
+  // Differentiated body limits: 1MB default globally; larger payloads only on dedicated image/ingest routes
+  app.use('/api/ai/synthesize-strategy', express.json({ limit: '12mb' }));
+  app.use('/api/feed/ingest', express.json({ limit: '5mb' }));
+  app.use(express.json({ limit: '1mb' }));
+  app.use(express.urlencoded({ extended: true, limit: '1mb' }));
+
+  // Graceful JSON error response for oversized or malformed request bodies
+  app.use((err: any, _req: express.Request, res: express.Response, next: express.NextFunction) => {
+    if (err?.type === 'entity.too.large') {
+      return res.status(413).json({ ok: false, error: 'Размер тела запроса превышает допустимый лимит для данного эндпоинта.' });
+    }
+    if (err instanceof SyntaxError && 'body' in err) {
+      return res.status(400).json({ ok: false, error: 'Некорректный JSON в теле запроса.' });
+    }
+    return next(err);
+  });
+
+  // Lightweight APM middleware for /api/* routes (excludes long-lived SSE stream)
+  app.use('/api', (req, res, next) => {
+    if (req.path === '/live/sse') return next();
+    const startMs = Date.now();
+    res.on('finish', () => {
+      const latencyMs = Date.now() - startMs;
+      const sourceQuery = typeof req.query.source === 'string' ? req.query.source : typeof req.query.src_code === 'string' ? req.query.src_code : undefined;
+      recordServerTelemetry({
+        category: req.path.includes('/datasources/') || req.path.includes('/telemetry/feed') ? 'datasource' : 'api',
+        route: req.path,
+        source: sourceQuery,
+        ok: res.statusCode < 400,
+        statusCode: res.statusCode,
+        latencyMs,
+        error: res.statusCode >= 400 ? `HTTP ${res.statusCode}` : undefined,
+      });
+    });
+    next();
+  });
+
+  // Rate limiters on high-cost & privileged routes
+  const aiRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'ai' });
+  const telegramSendRateLimiter = createRateLimiter({ windowMs: 60_000, max: 60, keyPrefix: 'tg_send' });
+  const dataSourceTestRateLimiter = createRateLimiter({ windowMs: 60_000, max: 20, keyPrefix: 'ds_test' });
+  const adminAuthRateLimiter = createRateLimiter({ windowMs: 60_000, max: 10, keyPrefix: 'admin_auth' });
+  const clientErrorRateLimiter = createRateLimiter({ windowMs: 60_000, max: 30, keyPrefix: 'client_err' });
+
+  app.use('/api/ai', aiRateLimiter);
+  app.use('/api/telegram/send', telegramSendRateLimiter);
+  app.use('/api/telegram/edit', telegramSendRateLimiter);
+  app.use('/api/datasources/test', dataSourceTestRateLimiter);
+
+  interface SseClient {
+    res: express.Response;
+    source: string;
+    sport: SportType | 'all';
+    isDev: boolean;
+  }
+  const sseClients = new Set<SseClient>();
 
   // Health check
   app.get('/api/health', (req, res) => {
-    res.json({ status: 'ok', timestamp: new Date().toISOString() });
+    res.json({ status: 'ok', timestamp: new Date().toISOString(), sseClients: sseClients.size });
+  });
+
+  // Server-side Admin/Developer passkey verification -> signed HMAC session token
+  app.post('/api/auth/verify-admin', adminAuthRateLimiter, (req, res) => {
+    const passkey = typeof req.body?.passkey === 'string' ? req.body.passkey : '';
+    if (!verifyAdminPasskey(passkey)) {
+      return res.status(401).json({
+        ok: false,
+        error: isAdminSecretConfigured()
+          ? 'Неверный секретный ключ администратора.'
+          : 'Неверный ключ разработчика.',
+      });
+    }
+    const token = issueAdminSessionToken(43200);
+    return res.json({
+      ok: true,
+      token,
+      secretConfigured: isAdminSecretConfigured(),
+      expiresInSec: 43200,
+    });
+  });
+
+  // Server APM & Error Ring-Buffer Snapshot
+  app.get('/api/telemetry/apm', (req, res) => {
+    if (isAdminSecretConfigured() && !verifyAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Требуется авторизация администратора для просмотра APM-телеметрии.' });
+    }
+    return res.json({ ok: true, apm: getApmSnapshot() });
+  });
+
+  // Client runtime error telemetry ingestion
+  app.post('/api/telemetry/client-error', clientErrorRateLimiter, (req, res) => {
+    const message = typeof req.body?.message === 'string' ? req.body.message.slice(0, 300) : 'Unknown client error';
+    const route = typeof req.body?.component === 'string' ? req.body.component.slice(0, 100) : 'client';
+    recordServerTelemetry({
+      category: 'client_error',
+      route,
+      ok: false,
+      error: message,
+    });
+    return res.json({ ok: true });
   });
 
   // ==========================================
@@ -122,10 +238,11 @@ async function startServer() {
   });
 
   app.post('/api/strategy-audit-logs', (req, res) => {
-    const entry = req.body;
-    if (!entry || !entry.signalId) {
-      return res.status(400).json({ ok: false, error: 'Missing signalId or entry payload' });
+    const validated = validateAuditLogPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
     }
+    const entry = validated.data;
     const idx = inMemoryAuditLogs.findIndex((l) => l.signalId === entry.signalId);
     if (idx !== -1) {
       inMemoryAuditLogs[idx] = { ...inMemoryAuditLogs[idx], ...entry };
@@ -137,6 +254,9 @@ async function startServer() {
   });
 
   app.delete('/api/strategy-audit-logs', (req, res) => {
+    if (isAdminSecretConfigured() && !verifyAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Необходима авторизация администратора для очистки аудит-логов.' });
+    }
     const { id, signalId } = req.query;
     if (id || signalId) {
       inMemoryAuditLogs = inMemoryAuditLogs.filter((l) => l.id !== id && l.signalId !== signalId);
@@ -175,13 +295,14 @@ async function startServer() {
   });
 
   app.post('/api/trial-registry', (req, res) => {
-    const { deviceHash, email } = req.body || {};
-    if (!deviceHash) {
-      return res.status(400).json({ ok: false, error: 'deviceHash required' });
+    const validated = validateTrialRegistryPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
     }
+    const { deviceHash, email } = validated.data;
     const ip = req.headers['x-forwarded-for'] || req.socket.remoteAddress || '';
     trialDeviceRegistry[deviceHash] = {
-      email: email || 'anonymous',
+      email,
       claimedAt: new Date().toISOString(),
       ip: String(ip),
     };
@@ -189,16 +310,39 @@ async function startServer() {
     res.json({ ok: true, registered: true });
   });
 
+  // Telegram Web App cryptographic initData verification (HMAC-SHA256 per Telegram Mini Apps spec)
+  app.post('/api/telegram/verify-webapp', (req, res) => {
+    const initData = typeof req.body?.initData === 'string' ? req.body.initData : '';
+    const botToken = process.env.TELEGRAM_BOT_TOKEN || '';
+    const verified = verifyTelegramWebAppInitData(initData, botToken);
+    if (!verified.ok) {
+      return res.status(401).json({ ok: false, verified: false, error: verified.error });
+    }
+    return res.json({
+      ok: true,
+      verified: true,
+      authDate: verified.data.authDate,
+      user: verified.data.user || null,
+    });
+  });
+
   // Telegram bot status & getMe verification
   app.get('/api/telegram/status', async (req, res) => {
     const queryToken = req.query.token as string | undefined;
-    const token = queryToken || process.env.TELEGRAM_BOT_TOKEN;
+    const token = (queryToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const chatId = (req.query.chat_id as string | undefined) || process.env.TELEGRAM_CHAT_ID;
 
     if (!token) {
       return res.json({
         configured: false,
         message: 'Токен Telegram бота не настроен',
+        chatId: chatId || null,
+      });
+    }
+    if (!isValidTelegramBotToken(token)) {
+      return res.status(400).json({
+        configured: false,
+        error: 'Некорректный формат токена Telegram бота.',
         chatId: chatId || null,
       });
     }
@@ -253,10 +397,13 @@ async function startServer() {
   // Get recent chats / updates from bot to auto-detect User/Channel ID
   app.get('/api/telegram/updates', async (req, res) => {
     const queryToken = req.query.token as string | undefined;
-    const token = queryToken || process.env.TELEGRAM_BOT_TOKEN;
+    const token = (queryToken || process.env.TELEGRAM_BOT_TOKEN || '').trim();
 
     if (!token) {
       return res.status(400).json({ ok: false, error: 'Токен Telegram бота не настроен' });
+    }
+    if (!isValidTelegramBotToken(token)) {
+      return res.status(400).json({ ok: false, error: 'Некорректный формат токена Telegram бота.' });
     }
 
     try {
@@ -351,22 +498,27 @@ async function startServer() {
       });
     }
 
+    const validated = validateTelegramSendPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
+    }
+
     const {
       text,
-      parse_mode = 'HTML',
-      disable_notification = false,
+      parse_mode,
+      disable_notification,
       chat_id,
       bot_token,
       match_id,
       rule_id,
       canonical_key,
-      force = false,
-      dedup_mode = 'once-per-match',
-      cooldown_seconds = 600, // default cooldown
+      force,
+      dedup_mode,
+      cooldown_seconds,
       reply_to_message_id,
-    } = req.body;
+    } = validated.data;
 
-    const token = bot_token || process.env.TELEGRAM_BOT_TOKEN;
+    const token = (bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const targetChatId = chat_id || process.env.TELEGRAM_CHAT_ID;
 
     if (!token) {
@@ -376,24 +528,17 @@ async function startServer() {
       });
     }
 
+    if (!isValidTelegramBotToken(token)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Некорректный формат Bot Token.',
+      });
+    }
+
     if (!targetChatId) {
       return res.status(400).json({
         ok: false,
         error: 'Отсутствует Chat ID / Channel ID. Укажите его в настройках или в переменной TELEGRAM_CHAT_ID.',
-      });
-    }
-
-    if (!text || typeof text !== 'string') {
-      return res.status(400).json({
-        ok: false,
-        error: 'Текст сообщения не может быть пустым.',
-      });
-    }
-
-    if (text.length > 4096) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Длина сообщения превышает лимит Telegram (4096 символов).',
       });
     }
 
@@ -646,15 +791,20 @@ async function startServer() {
 
   // Edit existing message in Telegram channel / chat (e.g. update with WIN/LOSS result)
   app.post('/api/telegram/edit', async (req, res) => {
+    const validated = validateTelegramEditPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
+    }
+
     const {
       text,
-      parse_mode = 'HTML',
+      parse_mode,
       chat_id,
       bot_token,
       message_id,
-    } = req.body;
+    } = validated.data;
 
-    const token = bot_token || process.env.TELEGRAM_BOT_TOKEN;
+    const token = (bot_token || process.env.TELEGRAM_BOT_TOKEN || '').trim();
     const targetChatId = chat_id || process.env.TELEGRAM_CHAT_ID;
 
     if (!token) {
@@ -664,24 +814,17 @@ async function startServer() {
       });
     }
 
+    if (!isValidTelegramBotToken(token)) {
+      return res.status(400).json({
+        ok: false,
+        error: 'Некорректный формат Bot Token.',
+      });
+    }
+
     if (!targetChatId) {
       return res.status(400).json({
         ok: false,
         error: 'Отсутствует Chat ID / Channel ID.',
-      });
-    }
-
-    if (!message_id) {
-      return res.status(400).json({
-        ok: false,
-        error: 'Отсутствует message_id для редактирования сообщения.',
-      });
-    }
-
-    if (!text || typeof text !== 'string') {
-      return res.status(400).json({
-        ok: false,
-        error: 'Текст сообщения не может быть пустым.',
       });
     }
 
@@ -1171,11 +1314,11 @@ async function startServer() {
       });
     }
 
-    const { match, pressureAnalysis, mode = 'eco', bypassCache = false } = req.body;
-
-    if (!match) {
-      return res.status(400).json({ ok: false, error: 'Данные матча не переданы.' });
+    const validated = validateAiAnalyzeMatchPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
     }
+    const { match, pressureAnalysis, mode, bypassCache } = validated.data;
 
     const {
       homeTeam,
@@ -1537,11 +1680,11 @@ async function startServer() {
 
   // AI Strategy Synthesizer from Screenshot / Natural Language (Powered by Gemini Multimodal Vision with Token Optimization & Cache)
   app.post('/api/ai/synthesize-strategy', async (req, res) => {
-    const { text, imageBase64, mimeType } = req.body;
-
-    if (!text && !imageBase64) {
-      return res.status(400).json({ ok: false, error: 'Передайте текст описания или изображение со стратегией.' });
+    const validated = validateAiSynthesizeStrategyPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
     }
+    const { text, imageBase64, mimeType } = validated.data;
 
     // Token-saving Cache Check (15-minute TTL for identical input text/image)
     const cacheKey = `strat_${(text || '').trim().slice(0, 160)}_${imageBase64 ? `${imageBase64.length}_${imageBase64.slice(0, 60)}` : 'none'}`;
@@ -2048,7 +2191,8 @@ async function startServer() {
 
     const sport = (req.query.sport as SportType | 'all') || 'all';
     const disableFallback = req.query.disable_fallback === '1' || req.query.disable_fallback === 'true';
-    const isDev = req.query.dev === '1' || req.query.is_dev === 'true' || req.headers['x-developer-mode'] === 'true';
+    const wantsDev = req.query.dev === '1' || req.query.is_dev === 'true' || req.headers['x-developer-mode'] === 'true';
+    const isDev = wantsDev && (!isAdminSecretConfigured() || verifyAdminRequest(req));
 
     // Helper: sanitize match source and bookmaker references so origin cannot be traced
     function sanitizeMatchesForStealth(matchesList: any[], devMode: boolean): any[] {
@@ -2179,7 +2323,11 @@ async function startServer() {
 
   // 3. Test external connection & measure latency (Flashscore, Fonbet, 1xBet)
   app.post('/api/datasources/test', async (req, res) => {
-    const { source } = req.body;
+    const validated = validateDataSourceTestPayload(req.body);
+    if (!validated.ok) {
+      return res.status(400).json({ ok: false, error: validated.error });
+    }
+    const { source } = validated.data;
     const start = Date.now();
 
     try {
@@ -2248,6 +2396,11 @@ async function startServer() {
     }
 
     const state = getIngestedMatches();
+    broadcastSseMatches({
+      source: 'Live Telemetry Core',
+      sport: 'all',
+      matches: state.matches,
+    });
     return res.json({
       ok: true,
       message: `Успешно принято ${result.count} матчей`,
@@ -2271,8 +2424,119 @@ async function startServer() {
 
   // 6. Clear webhook ingested feed
   app.delete('/api/feed/ingest', (req, res) => {
-    const result = clearIngestedMatches();
+    const expectedSecret = process.env.FEED_WEBHOOK_SECRET;
+    if (expectedSecret) {
+      const secretHeader = (req.headers['x-webhook-secret'] as string) || (req.query.secret as string);
+      if (!safeSecretEquals(secretHeader, expectedSecret) && !verifyAdminRequest(req)) {
+        return res.status(401).json({ ok: false, error: 'Неверный секретный ключ вебхука (x-webhook-secret).' });
+      }
+    } else if (isAdminSecretConfigured() && !verifyAdminRequest(req)) {
+      return res.status(401).json({ ok: false, error: 'Необходима авторизация администратора.' });
+    }
+    clearIngestedMatches();
     res.json({ ok: true, message: 'Фид пользовательских матчей очищен' });
+  });
+
+  // ==========================================
+  // 7. REAL-TIME SERVER-SENT EVENTS (SSE) STREAM
+  // ==========================================
+
+  function sanitizeSseMatches(matchesList: any[], devMode: boolean): any[] {
+    if (devMode) return matchesList;
+    return matchesList.map((m) => ({
+      ...m,
+      source: 'Live Telemetry Core',
+      lastEvent: m.lastEvent
+        ? m.lastEvent.replace(/flashscore|fonbet|1xbet|sofascore|фонбет|софаскор|флэшскор|espn/gi, 'Live Telemetry')
+        : m.lastEvent,
+      oddsDrop: m.oddsDrop
+        ? { ...m.oddsDrop, bookmaker: 'Global Exchange / Market Pool' }
+        : undefined,
+    }));
+  }
+
+  function broadcastSseMatches(payload: { source: string; sport: string; matches: any[] }) {
+    if (sseClients.size === 0 || !Array.isArray(payload.matches) || payload.matches.length === 0) return;
+    const fetchedAt = new Date().toLocaleTimeString('ru-RU');
+    for (const client of sseClients) {
+      try {
+        const filtered =
+          client.sport === 'all'
+            ? payload.matches
+            : payload.matches.filter((m) => (m.sport || 'football') === client.sport);
+        if (filtered.length === 0) continue;
+        const body = JSON.stringify({
+          ok: true,
+          source: client.isDev ? payload.source : 'Live Telemetry Core',
+          sport: client.sport,
+          count: filtered.length,
+          matches: sanitizeSseMatches(filtered, client.isDev),
+          fetchedAt,
+        });
+        client.res.write(`event: matches\ndata: ${body}\n\n`);
+      } catch {
+        sseClients.delete(client);
+      }
+    }
+  }
+
+  app.get('/api/live/sse', async (req, res) => {
+    let source = (req.query.source as string) || (req.query.src_code as string) || 'flashscore';
+    if (source === 'node_a' || source === 'stream_alpha') source = 'flashscore';
+    else if (source === 'node_b' || source === 'stream_beta') source = 'fonbet';
+    else if (source === 'node_c' || source === 'stream_gamma') source = '1xbet';
+    else if (source !== 'fonbet' && source !== '1xbet') source = 'flashscore';
+
+    const sport = (req.query.sport as SportType | 'all') || 'all';
+    const wantsDev = req.query.dev === '1' || req.query.is_dev === 'true';
+    const isDev = wantsDev && (!isAdminSecretConfigured() || verifyAdminRequest(req));
+
+    res.setHeader('Content-Type', 'text/event-stream');
+    res.setHeader('Cache-Control', 'no-cache, no-transform');
+    res.setHeader('Connection', 'keep-alive');
+    res.setHeader('X-Accel-Buffering', 'no');
+    res.flushHeaders?.();
+
+    const client: SseClient = { res, source, sport, isDev };
+    sseClients.add(client);
+
+    const pushCurrentSnapshot = async () => {
+      try {
+        const cascadeResult = await fetchLiveMatchesWithCascadeFallback(client.source, { sport: client.sport });
+        if (cascadeResult.ok && cascadeResult.matches.length > 0) {
+          const payload = JSON.stringify({
+            ok: true,
+            source: client.isDev ? cascadeResult.actualSource : 'Live Telemetry Core',
+            actualSource: client.isDev ? cascadeResult.actualSource : 'Live Telemetry Core',
+            fallbackUsed: client.isDev ? cascadeResult.fallbackUsed : false,
+            sport: client.sport,
+            count: cascadeResult.matches.length,
+            matches: sanitizeSseMatches(cascadeResult.matches, client.isDev),
+            fetchedAt: new Date().toLocaleTimeString('ru-RU'),
+          });
+          res.write(`event: matches\ndata: ${payload}\n\n`);
+        }
+      } catch {}
+    };
+
+    res.write(`event: connected\ndata: ${JSON.stringify({ ok: true, mode: 'sse', ts: Date.now() })}\n\n`);
+    void pushCurrentSnapshot();
+
+    const dataTimer = setInterval(() => {
+      void pushCurrentSnapshot();
+    }, 15000);
+
+    const pingTimer = setInterval(() => {
+      try {
+        res.write(`event: ping\ndata: ${JSON.stringify({ ts: Date.now() })}\n\n`);
+      } catch {}
+    }, 12000);
+
+    req.on('close', () => {
+      clearInterval(dataTimer);
+      clearInterval(pingTimer);
+      sseClients.delete(client);
+    });
   });
 
   // Vite middleware for development or static serving for production

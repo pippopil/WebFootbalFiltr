@@ -1,5 +1,5 @@
 import React, { useState, useMemo } from 'react';
-import { motion, AnimatePresence } from 'framer-motion';
+import { motion, AnimatePresence } from 'motion/react';
 import { SignalAlert, Match, SignalOutcome, SportType, FilterRule, BacktestResult } from '../types';
 import { useLanguage } from '../i18n/LanguageContext';
 import { resolveStrategyMetric } from '../algorithms';
@@ -82,10 +82,10 @@ export const ScannerSignalsTableView: React.FC<ScannerSignalsTableViewProps> = (
   const [backtestSortBy, setBacktestSortBy] = useState<'winRate' | 'roi' | 'maxDrawdown' | 'totalSignals'>('winRate');
   const [backtestSearchQuery, setBacktestSearchQuery] = useState('');
 
-  // Automated backtest calculations on historical dataset (1000+ matches)
+  // Automated backtest calculations on historical dataset (lazy: only computed when matrix tab is active)
   const backtestResultsMap = useMemo(() => {
     const map = new Map<string, BacktestResult>();
-    if (!filters || filters.length === 0) return map;
+    if (activeTabMode !== 'backtest_matrix' || !filters || filters.length === 0) return map;
 
     for (const f of filters) {
       try {
@@ -99,7 +99,7 @@ export const ScannerSignalsTableView: React.FC<ScannerSignalsTableViewProps> = (
       }
     }
     return map;
-  }, [filters]);
+  }, [filters, activeTabMode]);
 
   // Backtested filter items list sorted and filtered
   const backtestedFilterList = useMemo(() => {

@@ -28,6 +28,7 @@ import {
   markTrialClaimedOnDevice,
   verifyServerDeviceTrial,
 } from '../services/deviceFingerprintService';
+import { safeFetchJson, setAdminSessionToken } from '../services/apiClient';
 
 interface AuthGateModalProps {
   allUsers: UserProfile[];
@@ -133,41 +134,93 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         String(u.username || '').toLowerCase().includes('god')
     ) || DEFAULT_USERS[0];
 
-  const handleQuickLogin = (user: UserProfile) => {
+  const [isVerifyingAdmin, setIsVerifyingAdmin] = useState(false);
+
+  const verifyAndLoginGod = async (passkeyCandidate: string): Promise<boolean> => {
+    setIsVerifyingAdmin(true);
+    try {
+      const res = await safeFetchJson<{ ok: boolean; token?: string; error?: string }>('/api/auth/verify-admin', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ passkey: passkeyCandidate }),
+      });
+      if (res.ok && res.data?.ok && res.data?.token) {
+        setAdminSessionToken(res.data.token);
+        onLogin(godUser);
+        return true;
+      }
+      return false;
+    } finally {
+      setIsVerifyingAdmin(false);
+    }
+  };
+
+  const handleQuickLogin = async (user: UserProfile) => {
+    setErrorMsg(null);
+    if (user.role === 'god' || user.plan === 'GOD_MODE') {
+      const ok = await verifyAndLoginGod('god');
+      if (!ok) {
+        setErrorMsg('Для входа в режим Создателя введите серверный ADMIN_API_SECRET в поле ключа ниже.');
+      }
+      return;
+    }
+    if (user.passwordHash) {
+      setErrorMsg(`Аккаунт @${user.username} защищён паролем. Введите пароль в поле ключа ниже.`);
+      return;
+    }
+    setAdminSessionToken(null);
     onLogin(user);
   };
 
-  const handleDevKeySubmit = (e: React.FormEvent) => {
+  const handleDevKeySubmit = async (e: React.FormEvent) => {
     e.preventDefault();
+    setErrorMsg(null);
     if (lockoutUntil && Date.now() < lockoutUntil) {
       setErrorMsg(`Слишком много попыток. Подождите ${lockoutTimer} сек.`);
       return;
     }
 
-    const key = customKey.trim().toLowerCase();
-    if (
-      key === 'god' ||
-      key === 'root' ||
-      key === 'developer' ||
-      key === 'creator' ||
-      key === 'admin' ||
-      key === 'developer_god' ||
-      key.includes('god')
-    ) {
-      onLogin(godUser);
+    const rawKey = customKey.trim();
+    if (!rawKey) {
+      setErrorMsg('Введите мастер-ключ или логин:пароль.');
       return;
     }
 
-    // Also support direct login by username / email of existing users
+    // 1. Server-verified Admin/God access
+    const adminOk = await verifyAndLoginGod(rawKey);
+    if (adminOk) {
+      return;
+    }
+
+    // 2. Support "login:password" for password-protected accounts, or username for passwordless demo accounts
+    const colonIdx = rawKey.indexOf(':');
+    const loginPart = (colonIdx > 0 ? rawKey.slice(0, colonIdx) : rawKey).trim().toLowerCase();
+    const passPart = colonIdx > 0 ? rawKey.slice(colonIdx + 1) : '';
+
     const matchedUser = allUsers.find(
       (u) =>
-        u.username.toLowerCase() === key ||
-        u.email.toLowerCase() === key ||
-        u.displayName.toLowerCase() === key
+        u.role !== 'god' &&
+        (u.username.toLowerCase() === loginPart ||
+          u.email.toLowerCase() === loginPart ||
+          u.displayName.toLowerCase() === loginPart)
     );
     if (matchedUser) {
-      onLogin(matchedUser);
-      return;
+      if (matchedUser.passwordHash) {
+        if (!passPart) {
+          setErrorMsg('Для аккаунта с паролем используйте формат логин:пароль');
+          return;
+        }
+        const hashed = await sha256(passPart);
+        if (hashed === matchedUser.passwordHash) {
+          setAdminSessionToken(null);
+          onLogin(matchedUser);
+          return;
+        }
+      } else {
+        setAdminSessionToken(null);
+        onLogin(matchedUser);
+        return;
+      }
     }
 
     const nextFailures = failedAttempts + 1;
@@ -178,7 +231,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
       setLockoutTimer(60);
       setErrorMsg('Превышено количество попыток. Защита заблокировала ввод на 60 секунд.');
     } else {
-      setErrorMsg(`Неверный ключ доступа (осталось попыток: ${5 - nextFailures}). Введите "god" для входа Создателя.`);
+      setErrorMsg(`Неверный ключ доступа (осталось попыток: ${5 - nextFailures}).`);
     }
   };
 
@@ -314,7 +367,7 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
   return (
     <div
       id="auth-gate-modal"
-      className="fixed inset-0 z-50 flex items-center justify-center p-3 sm:p-4 bg-slate-950/95 backdrop-blur-xl overflow-y-auto"
+      className="fixed inset-0 z-50 flex items-end sm:items-center justify-center p-0 sm:p-4 bg-slate-950/95 backdrop-blur-xl overflow-y-auto"
     >
       {/* Dynamic Animated Ambient Background */}
       <div className="absolute inset-0 pointer-events-none overflow-hidden">
@@ -323,7 +376,10 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
         <div className="absolute top-1/2 left-1/2 -translate-x-1/2 -translate-y-1/2 w-[600px] h-[600px] bg-indigo-500/10 rounded-full blur-3xl pointer-events-none" />
       </div>
 
-      <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-3xl p-5 sm:p-7 shadow-2xl space-y-5 my-auto">
+      <div className="relative w-full max-w-lg bg-slate-900 border border-slate-800 rounded-t-3xl sm:rounded-3xl p-5 sm:p-7 shadow-2xl space-y-5 sm:my-auto max-h-[94vh] overflow-y-auto">
+        <div className="sm:hidden flex justify-center -mt-2 mb-1">
+          <span className="h-1 w-10 rounded-full bg-slate-700" aria-hidden="true" />
+        </div>
         {/* Top Header & Branding */}
         <div className="text-center space-y-2">
           <div className="flex justify-center">
@@ -484,12 +540,12 @@ export const AuthGateModal: React.FC<AuthGateModalProps> = ({
 
               <button
                 type="submit"
-                disabled={Boolean(lockoutUntil && Date.now() < lockoutUntil)}
+                disabled={isVerifyingAdmin || Boolean(lockoutUntil && Date.now() < lockoutUntil)}
                 className="w-full sm:w-auto px-4 py-2 bg-slate-800 hover:bg-slate-700 text-slate-200 hover:text-white rounded-xl text-xs font-bold transition flex items-center justify-center gap-1.5 shrink-0 disabled:opacity-50"
               >
                 <Unlock className="h-3.5 w-3.5 text-purple-400" />
                 <span>
-                  {lockoutTimer > 0 ? `Блок ${lockoutTimer}с` : 'Войти (God)'}
+                  {isVerifyingAdmin ? 'Проверка...' : lockoutTimer > 0 ? `Блок ${lockoutTimer}с` : 'Войти по ключу'}
                 </span>
               </button>
             </form>

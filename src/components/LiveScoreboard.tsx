@@ -25,7 +25,7 @@ interface LiveScoreboardProps {
   onSearchById?: (id: string) => void;
 }
 
-export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
+export const LiveScoreboard: React.FC<LiveScoreboardProps> = React.memo(({
   match,
   onShareResult,
   isSharing = false,
@@ -154,6 +154,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
             }}
             className="font-mono text-[10px] font-bold px-2 py-1 rounded-lg bg-slate-800/80 hover:bg-slate-700 text-slate-300 hover:text-emerald-300 border border-slate-700 hover:border-emerald-500/40 transition flex items-center gap-1"
             title="Копировать ID матча"
+            aria-label={`Копировать ID матча ${match.id}`}
           >
             {copiedField === 'id' ? (
               <Check className="h-3 w-3 text-emerald-400" />
@@ -172,6 +173,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
             }}
             className="font-mono text-[10px] font-bold px-2 py-1 rounded-lg bg-cyan-950/40 hover:bg-cyan-900/40 text-cyan-300 border border-cyan-500/30 hover:border-cyan-400 transition flex items-center gap-1"
             title="Код матча (нажмите для копирования или поиска)"
+            aria-label={`Копировать код матча ${homeCode} против ${awayCode}`}
           >
             {copiedField === 'code' ? (
               <Check className="h-3 w-3 text-cyan-400" />
@@ -192,6 +194,8 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
                   : 'bg-slate-800/80 hover:bg-slate-700 text-slate-400 hover:text-amber-300 border-slate-700'
               }`}
               title={isFavorite ? 'Удалить из избранных' : 'Добавить в избранное'}
+              aria-label={isFavorite ? 'Удалить матч из избранных' : 'Добавить матч в избранное'}
+              aria-pressed={isFavorite}
             >
               <Star className={`h-3.5 w-3.5 ${isFavorite ? 'fill-amber-400 text-amber-400' : ''}`} />
             </button>
@@ -205,6 +209,7 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
               disabled={isSharing}
               className="px-2.5 py-1 rounded-lg bg-emerald-600 hover:bg-emerald-500 active:scale-95 text-slate-950 font-bold text-xs flex items-center gap-1.5 transition shadow-sm disabled:opacity-50"
               title="Поделиться счётом и карточкой"
+              aria-label="Поделиться счётом и карточкой матча"
             >
               <Share2 className="h-3 w-3 stroke-[2.5]" />
               <span className="hidden sm:inline">Поделиться</span>
@@ -428,4 +433,6 @@ export const LiveScoreboard: React.FC<LiveScoreboardProps> = ({
       </div>
     </div>
   );
-};
+});
+
+LiveScoreboard.displayName = 'LiveScoreboard';

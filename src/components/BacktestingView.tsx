@@ -21,7 +21,18 @@ import {
   Trash2,
   RefreshCw,
   Globe,
+  Swords,
 } from 'lucide-react';
+import {
+  ResponsiveContainer,
+  LineChart,
+  Line,
+  XAxis,
+  YAxis,
+  CartesianGrid,
+  Tooltip,
+  ReferenceLine,
+} from 'recharts';
 import { FilterRule, BacktestResult, HistoricalMatch } from '../types';
 import { LARGE_HISTORICAL_MATCHES, getHistoricalMatchesByDatasetSize } from '../data/largeHistoricalDatabase';
 import { loadAccumulatedLiveMatches, clearAccumulatedLiveDB } from '../services/liveMatchesDatabase';
@@ -46,6 +57,10 @@ export const BacktestingView: React.FC<BacktestingViewProps> = ({ filters, onSel
   const [activeSubTab, setActiveSubTab] = useState<'signals' | 'leagues'>('signals');
   const [hoveredPointIndex, setHoveredPointIndex] = useState<number | null>(null);
   const [accumulatedRefreshKey, setAccumulatedRefreshKey] = useState<number>(0);
+  const [arenaMode, setArenaMode] = useState<boolean>(false);
+  const [opponentFilterId, setOpponentFilterId] = useState<string>(
+    filters.find((f) => f.id === 'strat-xg-deficit-trap-62-76')?.id || filters[1]?.id || filters[0]?.id || 'f1'
+  );
 
   // Live accumulated matches from local DB
   const liveAccumulatedMatches = useMemo(() => {
@@ -90,6 +105,31 @@ export const BacktestingView: React.FC<BacktestingViewProps> = ({ filters, onSel
     }
     return runBacktest(activeRule, activeDataset, oddsMode === 'fixed' ? fixedOdds : undefined);
   }, [activeRule, activeDataset, oddsMode, fixedOdds]);
+
+  const opponentRule = useMemo(() => {
+    return filters.find((f) => f.id === opponentFilterId) || filters[1] || filters[0];
+  }, [filters, opponentFilterId]);
+
+  const opponentResult = useMemo<BacktestResult | null>(() => {
+    if (!arenaMode || !opponentRule) return null;
+    return runBacktest(opponentRule, activeDataset, oddsMode === 'fixed' ? fixedOdds : undefined);
+  }, [arenaMode, opponentRule, activeDataset, oddsMode, fixedOdds]);
+
+  const arenaChartData = useMemo(() => {
+    if (!arenaMode || !opponentResult) return [];
+    const maxLen = Math.max(backtestResult.equityCurve.length, opponentResult.equityCurve.length);
+    const points: Array<{ step: number; profitA: number; profitB: number }> = [];
+    for (let i = 0; i < maxLen; i++) {
+      const ptA = backtestResult.equityCurve[Math.min(i, Math.max(0, backtestResult.equityCurve.length - 1))];
+      const ptB = opponentResult.equityCurve[Math.min(i, Math.max(0, opponentResult.equityCurve.length - 1))];
+      points.push({
+        step: i + 1,
+        profitA: backtestResult.equityCurve.length > 0 && ptA ? Number(ptA.cumulativeProfit.toFixed(2)) : 0,
+        profitB: opponentResult.equityCurve.length > 0 && ptB ? Number(ptB.cumulativeProfit.toFixed(2)) : 0,
+      });
+    }
+    return points;
+  }, [arenaMode, backtestResult.equityCurve, opponentResult]);
 
   // Comparison matrix for all filters
   const allFiltersComparison = useMemo(() => {
@@ -263,6 +303,20 @@ export const BacktestingView: React.FC<BacktestingViewProps> = ({ filters, onSel
             )}
 
             <button
+              type="button"
+              onClick={() => setArenaMode((prev) => !prev)}
+              className={`px-3.5 py-2.5 rounded-xl text-xs font-bold flex items-center gap-1.5 transition border ${
+                arenaMode
+                  ? 'bg-purple-600 text-white border-purple-400 shadow-lg shadow-purple-950/50'
+                  : 'bg-slate-950 border-slate-700 text-slate-300 hover:border-purple-500/50 hover:text-white'
+              }`}
+              title="Столкнуть две стратегии на одном массиве матчей"
+            >
+              <Swords className="h-3.5 w-3.5" />
+              <span>Арена 1 на 1</span>
+            </button>
+
+            <button
               onClick={handleRunSimulation}
               disabled={isSimulating}
               className="px-4 py-2.5 rounded-xl bg-emerald-600 hover:bg-emerald-500 text-white text-xs font-bold flex items-center gap-2 transition shadow-lg shadow-emerald-950/40 disabled:opacity-50"
@@ -379,6 +433,97 @@ export const BacktestingView: React.FC<BacktestingViewProps> = ({ filters, onSel
           </div>
         </div>
       </div>
+
+      {/* Arena Backtest 1v1 Head-to-Head Comparison Panel */}
+      {arenaMode && opponentRule && opponentResult && (
+        <div
+          data-testid="arena-backtest-panel"
+          className="bg-gradient-to-br from-purple-950/30 via-slate-900 to-slate-900 border border-purple-500/40 rounded-xl p-5 space-y-4 shadow-xl"
+        >
+          <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-b border-purple-500/20 pb-3">
+            <div className="flex items-center gap-2.5">
+              <div className="p-2 rounded-lg bg-purple-500/20 border border-purple-500/40 text-purple-300">
+                <Swords className="h-4 w-4" />
+              </div>
+              <div>
+                <h3 className="text-sm font-bold text-white">Arena Backtest — Сравнение 2 стратегий 1 на 1</h3>
+                <p className="text-[11px] text-slate-400">
+                  Прямое сравнение кривых доходности, просадки (Max Drawdown) и стабильности на {activeDataset.length} матчах
+                </p>
+              </div>
+            </div>
+
+            <div className="flex items-center gap-2 text-xs">
+              <span className="text-slate-400 shrink-0">Соперник (B):</span>
+              <select
+                value={opponentFilterId}
+                onChange={(e) => setOpponentFilterId(e.target.value)}
+                className="bg-slate-950 border border-purple-500/40 rounded-lg px-2.5 py-1.5 text-white font-medium max-w-[260px] focus:outline-none focus:border-purple-400"
+              >
+                {filters.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.isPreset && !isDeveloper ? getStrategyCardDisplayName(f, isDeveloper, filters) : f.name}
+                  </option>
+                ))}
+              </select>
+            </div>
+          </div>
+
+          <div className="grid grid-cols-1 md:grid-cols-2 gap-3 text-xs">
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-emerald-500/40 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-emerald-300 truncate">
+                  A: {activeRule.isPreset && !isDeveloper ? getStrategyCardDisplayName(activeRule, isDeveloper, filters) : activeRule.name}
+                </span>
+                <span className="font-mono font-bold text-emerald-400 shrink-0">
+                  {backtestResult.roi >= 0 ? `+${backtestResult.roi}%` : `${backtestResult.roi}%`} ROI
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                <div><span className="text-slate-500 block">Win%</span><strong className="text-white">{backtestResult.winRate}%</strong></div>
+                <div><span className="text-slate-500 block">Сигн.</span><strong className="text-white">{backtestResult.totalSignals}</strong></div>
+                <div><span className="text-slate-500 block">Просад.</span><strong className="text-rose-400">-{backtestResult.maxDrawdown.toFixed(1)}</strong></div>
+                <div><span className="text-slate-500 block">Профит</span><strong className="text-emerald-400">{backtestResult.totalProfit.toFixed(1)} фл</strong></div>
+              </div>
+            </div>
+
+            <div className="p-3.5 rounded-xl bg-slate-950/80 border border-sky-500/40 space-y-2">
+              <div className="flex items-center justify-between gap-2">
+                <span className="font-bold text-sky-300 truncate">
+                  B: {opponentRule.isPreset && !isDeveloper ? getStrategyCardDisplayName(opponentRule, isDeveloper, filters) : opponentRule.name}
+                </span>
+                <span className="font-mono font-bold text-sky-400 shrink-0">
+                  {opponentResult.roi >= 0 ? `+${opponentResult.roi}%` : `${opponentResult.roi}%`} ROI
+                </span>
+              </div>
+              <div className="grid grid-cols-4 gap-2 text-[11px] font-mono">
+                <div><span className="text-slate-500 block">Win%</span><strong className="text-white">{opponentResult.winRate}%</strong></div>
+                <div><span className="text-slate-500 block">Сигн.</span><strong className="text-white">{opponentResult.totalSignals}</strong></div>
+                <div><span className="text-slate-500 block">Просад.</span><strong className="text-rose-400">-{opponentResult.maxDrawdown.toFixed(1)}</strong></div>
+                <div><span className="text-slate-500 block">Профит</span><strong className="text-sky-400">{opponentResult.totalProfit.toFixed(1)} фл</strong></div>
+              </div>
+            </div>
+          </div>
+
+          <div className="h-[220px] w-full bg-slate-950/70 border border-slate-800 rounded-xl p-2">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={arenaChartData} margin={{ top: 8, right: 12, left: -12, bottom: 4 }}>
+                <CartesianGrid strokeDasharray="3 3" stroke="#1e293b" />
+                <XAxis dataKey="step" stroke="#64748b" fontSize={10} tickFormatter={(v) => `#${v}`} />
+                <YAxis stroke="#64748b" fontSize={10} tickFormatter={(v) => `${v}ф`} />
+                <ReferenceLine y={0} stroke="#475569" strokeDasharray="3 3" />
+                <Tooltip
+                  contentStyle={{ backgroundColor: '#0f172a', borderColor: '#334155', borderRadius: 10, fontSize: 11 }}
+                  formatter={(value: any, name: any) => [`${Number(value) >= 0 ? '+' : ''}${value} фл.`, name]}
+                  labelFormatter={(step) => `Сигнал #${step}`}
+                />
+                <Line type="monotone" dataKey="profitA" name="Стратегия A" stroke="#10b981" strokeWidth={2.5} dot={false} />
+                <Line type="monotone" dataKey="profitB" name="Стратегия B" stroke="#38bdf8" strokeWidth={2.5} dot={false} />
+              </LineChart>
+            </ResponsiveContainer>
+          </div>
+        </div>
+      )}
 
       {/* KPI Cards Grid */}
       <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">

@@ -44,6 +44,34 @@ export interface SafeApiResponse<T = any> {
   status: number;
 }
 
+export function getAdminSessionToken(): string | null {
+  if (typeof window === 'undefined') return null;
+  try {
+    return sessionStorage.getItem('footbalmonitor_admin_token');
+  } catch {
+    return null;
+  }
+}
+
+export function setAdminSessionToken(token: string | null): void {
+  if (typeof window === 'undefined') return;
+  try {
+    if (token) sessionStorage.setItem('footbalmonitor_admin_token', token);
+    else sessionStorage.removeItem('footbalmonitor_admin_token');
+  } catch {}
+}
+
+export function reportClientError(message: string, component: string = 'ui'): void {
+  try {
+    const fullUrl = resolveApiUrl('/api/telemetry/client-error');
+    fetch(fullUrl, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ message: message.slice(0, 300), component: component.slice(0, 100) }),
+    }).catch(() => {});
+  } catch {}
+}
+
 /**
  * Safely fetch and parse JSON, handling empty bodies, 204s, and HTML error pages.
  */
@@ -52,12 +80,14 @@ export async function safeFetchJson<T = any>(
   init?: RequestInit
 ): Promise<SafeApiResponse<T>> {
   const fullUrl = resolveApiUrl(inputUrl);
+  const adminToken = getAdminSessionToken();
 
   try {
     const res = await fetch(fullUrl, {
       ...init,
       headers: {
         Accept: 'application/json, text/plain, */*',
+        ...(adminToken ? { 'x-admin-token': adminToken } : {}),
         ...(init?.headers || {}),
       },
     });

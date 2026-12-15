@@ -18,6 +18,7 @@ jobs:
         uses: actions/setup-node@v4
         with:
           node-version: '22'
+          cache: 'npm'
 
       - name: Install dependencies
         run: npm install
@@ -25,8 +26,11 @@ jobs:
       - name: Type checking & Linting
         run: npm run lint
 
-      - name: Run automated test suite
+      - name: Run algorithmic test suite (389 tests)
         run: npm test
 
-      - name: Verify build bundle
+      - name: Run Vitest component & server validation tests
+        run: npm run test:vitest
+
+      - name: Verify production build bundle
         run: npm run build

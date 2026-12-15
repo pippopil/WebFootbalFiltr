@@ -139,7 +139,7 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
         name: 'Линия букмекера (БК)',
         probability: result.bookieImpliedPct,
         odds: Number(activeInput.bookieOdds.toFixed(2)),
-        color: result.valueEdgePct >= 12 ? '#f59e0b' : '#64748b',
+        color: result.valueEdgePct >= 10 && activeInput.bookieOdds >= 1.65 ? '#f59e0b' : '#64748b',
       },
     ],
     [result, activeInput.bookieOdds]
@@ -233,10 +233,10 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
               </span>
             </div>
             <h1 className="text-xl sm:text-2xl font-bold text-white tracking-tight">
-              Калькулятор xG-Перекоса и Справедливого Кэфа
+              Калькулятор xG-Перекоса и Справедливого Кэфа (Чистый штурм v2)
             </h1>
             <p className="text-xs sm:text-sm text-slate-400 max-w-2xl">
-              Все показатели текущих матчей подгружаются и пересчитываются автоматически по модели Пуассона. В приоритете выводятся игры с максимальным xG-долгом и перевесом над линией БК.
+              Модель Пуассона с 7-уровневым анти-ловушечным отсевом: качество xG/удар, живой штурм IPT, строгий сценарий счёта (0:0 / 0:1 / 1:1), усталость обороны и прематч ТБ 2.5. Мин. кэф входа снижен до 1.65.
             </p>
           </div>
 
@@ -394,7 +394,7 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                         ? `ВХОД +${entry.result.valueEdgePct}%`
                         : entry.result.verdict === 'WATCHLIST'
                         ? 'Ждать кэф'
-                        : `${entry.result.passedRulesCount}/5`;
+                        : `${entry.result.passedRulesCount}/${entry.result.rules.length}`;
 
                     return (
                       <button
@@ -423,10 +423,9 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                               xG {entry.input.homeXg.toFixed(2)}:{entry.input.awayXg.toFixed(2)}
                             </span>
                             <span aria-hidden="true">·</span>
-                            <span>
-                              долг {entry.result.totalDeficit >= 0 ? '+' : ''}
-                              {entry.result.totalDeficit}
-                            </span>
+                            <span>{entry.result.xgPerShot.toFixed(2)}/уд</span>
+                            <span aria-hidden="true">·</span>
+                            <span>IPT {entry.result.liveIpt.toFixed(2)}</span>
                           </div>
                         </div>
 
@@ -509,20 +508,40 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-sans text-slate-500">Кэф БК (авто)</div>
+                    <div className="text-[11px] font-sans text-slate-500">Кэф БК (от 1.65)</div>
                     <div className="text-amber-300 font-semibold">
                       {activeInput.bookieOdds.toFixed(2)}
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-sans text-slate-500">В створ</div>
-                    <div className="text-slate-200">
-                      {activeInput.homeShotsOnTarget} : {activeInput.awayShotsOnTarget}
+                    <div className="text-[11px] font-sans text-slate-500">Качество ударов</div>
+                    <div className={result.xgPerShot >= 0.105 && result.sotRatioPct >= 34 ? 'text-emerald-300' : 'text-amber-300'}>
+                      {result.xgPerShot.toFixed(3)} · {result.sotRatioPct}%
                     </div>
                   </div>
                   <div>
-                    <div className="text-[11px] font-sans text-slate-500">Оп. атаки / 15м</div>
-                    <div className="text-slate-200">{activeInput.dangerousAttacks15m}</div>
+                    <div className="text-[11px] font-sans text-slate-500">Штурм (IPT / ОА)</div>
+                    <div className="text-slate-200">
+                      {result.liveIpt.toFixed(2)} · {activeInput.dangerousAttacks15m}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-sans text-slate-500">Прематч ТБ / Устал.</div>
+                    <div className="text-slate-200">
+                      {result.prematchOver25Odds.toFixed(2)} · {result.defenseFatigueIndex}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-sans text-slate-500">В створ / Всего</div>
+                    <div className="text-slate-200">
+                      {result.totalShotsOnTarget} / {result.totalShots}
+                    </div>
+                  </div>
+                  <div>
+                    <div className="text-[11px] font-sans text-slate-500">Угловые (15м/все)</div>
+                    <div className="text-slate-200">
+                      {result.corners15m} / {result.totalCorners}
+                    </div>
                   </div>
                   <div>
                     <div className="text-[11px] font-sans text-slate-500">Удаления</div>
@@ -725,7 +744,7 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                 </div>
                 <div className="space-y-1.5">
                   <label className="block text-xs text-amber-300 font-medium">
-                    Кэф БК на гол (ТБ +0.5)
+                    Кэф БК (ТБ +0.5 / ИТБ, от 1.65)
                   </label>
                   <input
                     type="number"
@@ -738,6 +757,130 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                     }
                     className="w-full bg-slate-950 border border-amber-500/40 rounded-xl px-3 py-2 text-sm font-mono tabular-nums font-bold text-amber-300 focus:outline-none focus:border-amber-400"
                   />
+                </div>
+              </div>
+
+              {/* Anti-Trap Inputs v2 */}
+              <div className="pt-3 border-t border-slate-800 space-y-3">
+                <div className="text-[11px] font-semibold text-slate-300">
+                  Анти-ловушечные параметры (v2)
+                </div>
+
+                <div className="grid grid-cols-2 gap-3">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Всего ударов К1</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={manualInput.homeTotalShots ?? manualInput.homeShotsOnTarget * 2}
+                      onChange={(e) =>
+                        updateManualField('homeTotalShots', Math.max(0, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Всего ударов К2</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={60}
+                      value={manualInput.awayTotalShots ?? manualInput.awayShotsOnTarget * 2}
+                      onChange={(e) =>
+                        updateManualField('awayTotalShots', Math.max(0, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-3 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Угл. 15м</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={15}
+                      value={manualInput.corners15m ?? 2}
+                      onChange={(e) =>
+                        updateManualField('corners15m', Math.max(0, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Индекс IPT</label>
+                    <input
+                      type="number"
+                      min={1.0}
+                      max={6.0}
+                      step={0.05}
+                      value={manualInput.liveIpt ?? 2.75}
+                      onChange={(e) =>
+                        updateManualField('liveIpt', Math.max(1.0, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Прем. ТБ 2.5</label>
+                    <input
+                      type="number"
+                      min={1.1}
+                      max={5.0}
+                      step={0.05}
+                      value={manualInput.prematchOver25Odds ?? 1.80}
+                      onChange={(e) =>
+                        updateManualField('prematchOver25Odds', Math.max(1.1, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                </div>
+
+                <div className="grid grid-cols-3 gap-2.5">
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Прем. П1</label>
+                    <input
+                      type="number"
+                      min={1.05}
+                      max={20}
+                      step={0.05}
+                      value={manualInput.prematchHomeOdds ?? 1.85}
+                      onChange={(e) =>
+                        updateManualField('prematchHomeOdds', Math.max(1.05, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">Прем. П2</label>
+                    <input
+                      type="number"
+                      min={1.05}
+                      max={20}
+                      step={0.05}
+                      value={manualInput.prematchAwayOdds ?? 4.20}
+                      onChange={(e) =>
+                        updateManualField('prematchAwayOdds', Math.max(1.05, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
+                  <div className="space-y-1">
+                    <label className="block text-[11px] text-slate-400">ЖК обороны</label>
+                    <input
+                      type="number"
+                      min={0}
+                      max={10}
+                      value={manualInput.defendingYellowCards ?? 1}
+                      onChange={(e) =>
+                        updateManualField('defendingYellowCards', Math.max(0, Number(e.target.value)))
+                      }
+                      className="w-full bg-slate-950 border border-slate-800 rounded-xl px-2.5 py-1.5 text-xs font-mono tabular-nums text-white focus:outline-none focus:border-emerald-500"
+                    />
+                  </div>
                 </div>
               </div>
 
@@ -802,8 +945,8 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                 {isAutoLiveActive && activeAutoEntry ? ` · ${activeAutoEntry.match.league}` : ''}
               </span>
               <span className="font-mono tabular-nums text-slate-400">
-                {isAutoLiveActive ? 'Авто-синхронизация Live' : 'Ручной режим'} · Пройдено{' '}
-                {result.passedRulesCount}/5
+                {isAutoLiveActive ? 'Авто-синхронизация Live' : 'Ручной режим'} · Качество{' '}
+                {result.qualityScore}/100 · {result.passedRulesCount}/{result.rules.length}
               </span>
             </div>
 
@@ -819,6 +962,13 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
             </div>
 
             <p className="text-xs sm:text-sm text-slate-300">{result.verdictReason}</p>
+
+            {result.trapReasons.length > 0 && (
+              <div className="pt-2 border-t border-slate-800/70 text-[11px] text-amber-300/90 space-y-0.5">
+                <div className="font-semibold text-amber-300">Обнаруженные риски / ловушки:</div>
+                <div className="text-slate-300">{result.trapReasons.join(' · ')}</div>
+              </div>
+            )}
 
             <div className="pt-3 border-t border-slate-800/80 flex flex-wrap items-center justify-between gap-3 text-xs">
               <div>
@@ -857,7 +1007,7 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
               <div className="text-[11px] text-slate-400">Перевес (Value)</div>
               <div
                 className={`text-xl font-bold font-mono tabular-nums ${
-                  result.valueEdgePct >= 12
+                  result.valueEdgePct >= 10 && activeInput.bookieOdds >= 1.65
                     ? 'text-emerald-400'
                     : result.valueEdgePct > 0
                     ? 'text-amber-400'
@@ -866,14 +1016,17 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
               >
                 {result.valueEdgePct >= 0 ? `+${result.valueEdgePct}%` : `${result.valueEdgePct}%`}
               </div>
-              <div className="text-[11px] text-slate-500">Порог: от +12%</div>
+              <div className="text-[11px] text-slate-500 font-mono tabular-nums">
+                Порог: +10% (кэф ≥ 1.65)
+              </div>
             </div>
 
             <div className="bg-slate-900 border border-slate-800 rounded-xl p-3.5 space-y-1">
-              <div className="text-[11px] text-slate-400">xG-Долг матча</div>
+              <div className="text-[11px] text-slate-400">xG-Долг / Качество</div>
               <div
                 className={`text-xl font-bold font-mono tabular-nums ${
-                  result.totalDeficit >= 0.9 || result.maxTeamDeficit >= 0.9
+                  (result.totalDeficit >= 0.9 || result.maxTeamDeficit >= 0.9) &&
+                  result.xgPerShot >= 0.105
                     ? 'text-sky-400'
                     : 'text-slate-300'
                 }`}
@@ -881,7 +1034,7 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
                 {result.totalDeficit >= 0 ? `+${result.totalDeficit}` : result.totalDeficit}
               </div>
               <div className="text-[11px] text-slate-500 font-mono tabular-nums">
-                Σ {result.totalXg.toFixed(2)} vs {result.totalGoals} г.
+                {result.xgPerShot.toFixed(3)} xG/уд · IPT {result.liveIpt.toFixed(2)}
               </div>
             </div>
           </div>
@@ -954,10 +1107,10 @@ export const XgFairOddsCalculatorView: React.FC<XgFairOddsCalculatorViewProps> =
             </div>
           </div>
 
-          {/* 5 Strategy Filters Checklist */}
+          {/* 7 Anti-Trap Strategy Filters Checklist */}
           <div className="bg-slate-900 border border-slate-800 rounded-2xl p-4 space-y-3">
             <h3 className="text-xs font-semibold text-slate-400">
-              Чек-лист стратегии «xG-Долг и Регрессия Давления (70&apos;–76&apos;)»
+              Чек-лист стратегии «xG-Долг и Регрессия Давления (70&apos;–76&apos;)» · 7 анти-ловушечных барьеров
             </h3>
 
             <XgDeficitProgressIndicator

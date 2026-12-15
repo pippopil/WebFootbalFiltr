@@ -1,5 +1,17 @@
 import { Match, FilterRule, PressureAnalysis, SignalAlert, SignalOutcome, BetType, OddsDropData, MatchStats, SportType, MatchStatus, StrategyMetricCategory, StrategyMetricSnapshot } from './types';
 import { getStrategyCardDisplayName, PRESET_STRATEGY_NUMBER_BY_ID } from './utils/filterDefaults';
+import {
+  ODDS_FLOW_MARKETS,
+  ODDS_FLOW_THRESHOLDS,
+  formatOddsFlowMarketName,
+} from './config/oddsFlowConfig';
+import {
+  calculateDefenseFatigueIndex,
+  calculateShotQualityMetrics,
+  estimatePrematchOver25Odds,
+  evaluateStrictXgScoreScenario,
+  extractXgCalculatorInputFromMatch,
+} from './utils/xgCalculator';
 
 /**
  * Calculates real-time odds movements (Odds Flow) and smart money volume distribution.
@@ -20,75 +32,42 @@ export function calculateMatchOddsFlows(
   const curr = match.odds;
   if (!curr) return flows;
 
-  const marketsToCheck: Array<{
-    market: 'HOME' | 'DRAW' | 'AWAY' | 'OVER' | 'UNDER' | 'BTTS';
-    name: string;
-    cur: number | undefined;
-    baseInit: number | undefined;
-    defaultBookie: string;
-  }> = [
-    {
-      market: 'HOME',
-      name: `П1 (${match.homeTeam})`,
-      cur: curr.home,
-      baseInit: init?.home,
-      defaultBookie: 'Betfair Exchange / Pinnacle',
-    },
-    {
-      market: 'DRAW',
-      name: 'Ничья (X)',
-      cur: curr.draw,
-      baseInit: init?.draw,
-      defaultBookie: 'Pinnacle Sports',
-    },
-    {
-      market: 'AWAY',
-      name: `П2 (${match.awayTeam})`,
-      cur: curr.away,
-      baseInit: init?.away,
-      defaultBookie: 'Betfair Exchange / Bet365',
-    },
-    {
-      market: 'OVER',
-      name: 'ТБ 2.5',
-      cur: curr.over25,
-      baseInit: init?.over25,
-      defaultBookie: 'Pinnacle / Asian Handicap',
-    },
-    {
-      market: 'UNDER',
-      name: 'ТМ 2.5',
-      cur: curr.under25,
-      baseInit: init?.under25,
-      defaultBookie: 'Betfair Exchange',
-    },
-    {
-      market: 'BTTS',
-      name: 'Обе забьют (Да)',
-      cur: curr.btts,
-      baseInit: init?.btts,
-      defaultBookie: 'Pinnacle / 1xBet',
-    },
-  ];
+  for (const cfg of ODDS_FLOW_MARKETS) {
+    const cur = curr[cfg.oddsField];
+    const baseInit = init?.[cfg.oddsField];
+    if (cur === undefined || cur <= ODDS_FLOW_THRESHOLDS.minValidOdds) continue;
 
-  for (const m of marketsToCheck) {
-    if (m.cur === undefined || m.cur <= 1.01) continue;
-    if (m.baseInit && m.baseInit > m.cur) {
-      const dropPct = Number((((m.baseInit - m.cur) / m.baseInit) * 100).toFixed(1));
-      if (dropPct >= 2.0) {
+    if (baseInit && baseInit > cur) {
+      const dropPct = Number((((baseInit - cur) / baseInit) * 100).toFixed(1));
+      if (dropPct >= ODDS_FLOW_THRESHOLDS.minDropPercent) {
         // Exchange/Sharp bookmaker liquidity model
-        const moneyVolPct = Math.min(95, Math.max(52, Math.round(50 + dropPct * 1.45)));
-        const moneyAmtEur = Math.round((50000 + dropPct * 7500) / 1000) * 1000;
+        const moneyVolPct = Math.min(
+          ODDS_FLOW_THRESHOLDS.maxMoneyVolumePercent,
+          Math.max(
+            ODDS_FLOW_THRESHOLDS.minMoneyVolumePercent,
+            Math.round(
+              ODDS_FLOW_THRESHOLDS.baseMoneyVolumePercent +
+                dropPct * ODDS_FLOW_THRESHOLDS.moneyVolumeSlopePerDropPct
+            )
+          )
+        );
+        const step = ODDS_FLOW_THRESHOLDS.moneyAmountRoundingStepEur;
+        const moneyAmtEur =
+          Math.round(
+            (ODDS_FLOW_THRESHOLDS.baseMoneyAmountEur +
+              dropPct * ODDS_FLOW_THRESHOLDS.moneyAmountPerDropPctEur) /
+              step
+          ) * step;
 
         flows.push({
-          market: m.market,
-          marketName: m.name,
-          initialOdds: m.baseInit,
-          currentOdds: m.cur,
+          market: cfg.market,
+          marketName: formatOddsFlowMarketName(cfg.labelTemplate, match.homeTeam, match.awayTeam),
+          initialOdds: baseInit,
+          currentOdds: cur,
           dropPercent: dropPct,
           moneyVolumePercent: moneyVolPct,
           moneyVolumeAmountEur: moneyAmtEur,
-          bookmaker: m.defaultBookie,
+          bookmaker: cfg.defaultBookmaker,
           detectedAtMinute: match.minute || 1,
         });
       }
@@ -1001,6 +980,26 @@ export function evaluateFilterRule(
     }
   }
 
+  // 2f. Strict xG Score Scenario (0:0, 0:1, 1:1 или 1:0 при отставании фаворита)
+  if (rule.requireStrictXgScoreScenario) {
+    totalCriteria++;
+    const hXg = match.stats?.xg?.[0] ?? 0;
+    const aXg = match.stats?.xg?.[1] ?? 0;
+    const scenario = evaluateStrictXgScoreScenario({
+      homeGoals: h,
+      awayGoals: a,
+      prematchHomeOdds: match.initialOdds?.home ?? match.odds?.home,
+      prematchAwayOdds: match.initialOdds?.away ?? match.odds?.away,
+      homeDeficit: hXg - h,
+      awayDeficit: aXg - a,
+    });
+    if (scenario.passed) {
+      passedCount++;
+    } else {
+      unmetCriteria.push(`Сценарий счёта отсеян: ${scenario.label}`);
+    }
+  }
+
   // Safe stats references
   const stats = match.stats || ({} as any);
   const dang = stats.dangerousAttacks || [0, 0];
@@ -1192,6 +1191,69 @@ export function evaluateFilterRule(
     } else {
       unmetCriteria.push(
         `Перевес xG над счётом ${xgOverScore.toFixed(2)} (xG ${totalXg.toFixed(2)} vs ${totalGoals} голов) < требуемых +${rule.minXgOverScoreDiff.toFixed(2)}`
+      );
+    }
+  }
+
+  // 11b-2. Shot Quality & xG-per-Shot Anti-Trap (исключение дальнего мусорного спама)
+  if (rule.minXgPerShot !== undefined || rule.minShotsOnTargetRatio !== undefined) {
+    const totalXg = (match.stats?.xg?.[0] ?? 0) + (match.stats?.xg?.[1] ?? 0);
+    const totalSot = (sotArr[0] ?? 0) + (sotArr[1] ?? 0);
+    const totalOff = (soffArr[0] ?? 0) + (soffArr[1] ?? 0);
+    const quality = calculateShotQualityMetrics(totalXg, totalSot, totalSot + totalOff);
+
+    if (rule.minXgPerShot !== undefined) {
+      totalCriteria++;
+      if (quality.xgPerShot >= rule.minXgPerShot) {
+        passedCount++;
+      } else {
+        unmetCriteria.push(
+          `Дальний спам: ${quality.xgPerShot.toFixed(3)} xG/удар < порога ${rule.minXgPerShot}`
+        );
+      }
+    }
+
+    if (rule.minShotsOnTargetRatio !== undefined) {
+      totalCriteria++;
+      const minRatioPct = rule.minShotsOnTargetRatio <= 1 ? rule.minShotsOnTargetRatio * 100 : rule.minShotsOnTargetRatio;
+      if (quality.sotRatioPct >= minRatioPct) {
+        passedCount++;
+      } else {
+        unmetCriteria.push(
+          `Низкая точность ударов: ${quality.sotRatioPct}% в створ < ${minRatioPct.toFixed(0)}%`
+        );
+      }
+    }
+  }
+
+  // 11b-3. Prematch Over 2.5 Expectation & Defense Fatigue Index
+  if (rule.maxPrematchOver25Odds !== undefined) {
+    totalCriteria++;
+    const prematchOver25 = estimatePrematchOver25Odds(match);
+    if (prematchOver25 <= rule.maxPrematchOver25Odds) {
+      passedCount++;
+    } else {
+      unmetCriteria.push(
+        `Низовой прематч: ТБ 2.5 до матча ${prematchOver25.toFixed(2)} > ${rule.maxPrematchOver25Odds}`
+      );
+    }
+  }
+
+  if (rule.minDefenseFatigueIndex !== undefined) {
+    totalCriteria++;
+    const extracted = extractXgCalculatorInputFromMatch(match);
+    const fatigueIdx = calculateDefenseFatigueIndex({
+      minute: extracted.minute,
+      dangerousAttacks15m: extracted.dangerousAttacks15m,
+      corners15m: extracted.corners15m ?? 0,
+      totalCorners: extracted.totalCorners ?? 0,
+      defendingYellowCards: extracted.defendingYellowCards ?? 0,
+    });
+    if (fatigueIdx >= rule.minDefenseFatigueIndex) {
+      passedCount++;
+    } else {
+      unmetCriteria.push(
+        `Недостаточная усталость обороны: ${fatigueIdx}/100 < ${rule.minDefenseFatigueIndex}`
       );
     }
   }
@@ -1524,10 +1586,12 @@ export function evaluateFilterRule(
     }
   }
 
-  // 21. Mathematical Model IPT (Стратегия 7 «Алгоритм на ТБ 2,5»)
+  // 21. Mathematical Model IPT (Стратегия 7 «Алгоритм на ТБ 2,5» и xG-штурм)
   if (rule.minModelIpt !== undefined) {
     totalCriteria++;
-    const ipt = calculateMatchIPT(match);
+    const ipt = rule.requireStrictXgScoreScenario
+      ? (extractXgCalculatorInputFromMatch(match).liveIpt ?? calculateMatchIPT(match))
+      : calculateMatchIPT(match);
     if (ipt >= rule.minModelIpt) {
       passedCount++;
     } else {

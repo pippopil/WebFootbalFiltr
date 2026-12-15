@@ -23,14 +23,22 @@ interface XgDeficitProgressIndicatorProps {
   compact?: boolean;
 }
 
-const RULE_SHORT_LABELS = ['Окно', 'Счёт', 'xG', 'Штурм', 'Value'];
+const RULE_SHORT_LABELS = [
+  'Окно',
+  'Счёт',
+  'xG-долг',
+  'Качество',
+  'Штурм',
+  'Прематч/Устал.',
+  'Value',
+];
 
 function progressVar(pct: number): React.CSSProperties {
   const ratio = Math.min(1, Math.max(0, pct / 100));
   return { '--xg-progress': String(ratio) } as React.CSSProperties;
 }
 
-export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProps> = ({
+export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProps> = React.memo(({
   input: directInput,
   result: directResult,
   selectedMatch,
@@ -111,21 +119,29 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
 
   const metrics = computeXgDeficitReadiness(resolved.input, resolved.result, targetDeficit);
 
-  // Smooth progression from neutral -> warming -> approaching -> alert (threshold reached)
-  const isThresholdReached = metrics.xgDeficitPct >= 100;
-  const isNearThreshold = !isThresholdReached && metrics.xgDeficitPct >= 75;
-  const isWarming = !isThresholdReached && !isNearThreshold && metrics.xgDeficitPct >= 45;
+  const isSignalReady = resolved.result.verdict === 'SIGNAL_VALUE';
+  const isThresholdReached = metrics.xgDeficitPct >= 100 && !metrics.trapDetected;
+  const isNearThreshold = !isThresholdReached && metrics.overallReadinessPct >= 72;
+  const isWarming = !isThresholdReached && !isNearThreshold && metrics.overallReadinessPct >= 45;
 
-  const barColorClass = isThresholdReached
+  const barColorClass = isSignalReady
+    ? 'bg-emerald-500 xg-progress-fill--alert'
+    : isThresholdReached
     ? 'bg-rose-500 xg-progress-fill--alert'
+    : metrics.trapDetected
+    ? 'bg-amber-500'
     : isNearThreshold
     ? 'bg-orange-500'
     : isWarming
     ? 'bg-amber-400'
     : 'bg-slate-500';
 
-  const statusTextClass = isThresholdReached
+  const statusTextClass = isSignalReady
+    ? 'text-emerald-400'
+    : isThresholdReached
     ? 'text-rose-400'
+    : metrics.trapDetected
+    ? 'text-amber-400'
     : isNearThreshold
     ? 'text-orange-400'
     : isWarming
@@ -133,17 +149,18 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
     : 'text-slate-400';
 
   const deficitSign = metrics.currentDeficit >= 0 ? '+' : '';
+  const totalRules = resolved.result.rules.length || 7;
 
   if (compact) {
     return (
       <div className="pt-2 border-t border-slate-800/70 space-y-1.5">
         <div className="flex items-center justify-between gap-2 text-[10px] font-mono tabular-nums">
           <span className="text-slate-400 truncate font-sans">
-            xG-долг ({resolved.input.minute}&apos; · {resolved.input.homeGoals}:{resolved.input.awayGoals})
+            xG-долг ({resolved.input.minute}&apos; · {resolved.input.homeGoals}:{resolved.input.awayGoals} · {metrics.xgPerShot.toFixed(2)}/уд)
           </span>
           <span className={`font-bold shrink-0 transition-colors duration-500 ${statusTextClass}`}>
             {deficitSign}
-            {metrics.currentDeficit.toFixed(2)} / +{metrics.targetDeficit.toFixed(2)} ({metrics.overallReadinessPct}%)
+            {metrics.currentDeficit.toFixed(2)} ({metrics.overallReadinessPct}%)
           </span>
         </div>
         <div
@@ -166,10 +183,10 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
   return (
     <div
       className={`xg-indicator-card p-3.5 rounded-xl bg-slate-950/80 border border-slate-800 space-y-3 text-left ${
-        isThresholdReached ? 'xg-indicator-card--alert' : ''
+        isSignalReady || isThresholdReached ? 'xg-indicator-card--alert' : ''
       }`}
       data-testid="xg-deficit-progress-indicator"
-      data-threshold-reached={isThresholdReached ? 'true' : 'false'}
+      data-threshold-reached={isThresholdReached || isSignalReady ? 'true' : 'false'}
     >
       {/* Top Header: Match Context + Overall Readiness */}
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -182,9 +199,10 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
             </span>
           </div>
           {canSwitchSource && (
-            <div className="flex items-center gap-2 mt-1 text-[10px]">
+            <div className="flex items-center gap-2 mt-1 text-[10px]" role="group" aria-label="Источник матча для индикатора">
               <button
                 type="button"
+                aria-pressed={sourceChoice === 'current'}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSourceChoice('current');
@@ -202,6 +220,7 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
               </span>
               <button
                 type="button"
+                aria-pressed={sourceChoice === 'top'}
                 onClick={(e) => {
                   e.stopPropagation();
                   setSourceChoice('top');
@@ -222,8 +241,8 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
           <div className={`text-xs font-mono tabular-nums font-bold transition-colors duration-500 ${statusTextClass}`}>
             {metrics.overallReadinessPct}% · {metrics.statusLabel}
           </div>
-          <div className="text-[10px] text-slate-500">
-            {isThresholdReached ? 'Порог xG-долга пробит' : 'Соответствие критериям'}
+          <div className="text-[10px] font-mono tabular-nums text-slate-500">
+            Качество {metrics.qualityScore}/100 · Усталость {metrics.defenseFatigueIndex}/100
           </div>
         </div>
       </div>
@@ -232,7 +251,7 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
       <div className="space-y-1.5">
         <div className="flex items-center justify-between text-[11px]">
           <span className="text-slate-400">xG-долг относительно цели</span>
-          <span className={`font-mono tabular-nums font-semibold transition-colors duration-500 ${isThresholdReached ? 'text-rose-300' : 'text-slate-200'}`}>
+          <span className={`font-mono tabular-nums font-semibold transition-colors duration-500 ${isSignalReady ? 'text-emerald-300' : isThresholdReached ? 'text-rose-300' : 'text-slate-200'}`}>
             {deficitSign}
             {metrics.currentDeficit.toFixed(2)}{' '}
             <span className="text-slate-500">/ +{metrics.targetDeficit.toFixed(2)} xG</span>
@@ -253,14 +272,13 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
               style={progressVar(metrics.xgDeficitPct)}
             />
           </div>
-          {/* Target threshold tick */}
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums text-slate-500 mt-1">
             <span>0.00</span>
-            <span className={`transition-colors duration-500 ${isThresholdReached ? 'text-rose-400 font-semibold' : ''}`}>
+            <span className={`transition-colors duration-500 ${isSignalReady ? 'text-emerald-400 font-semibold' : isThresholdReached ? 'text-rose-400 font-semibold' : ''}`}>
               {resolved.result.maxTeamDeficit >= 0.9
                 ? `Инд. долг +${resolved.result.maxTeamDeficit.toFixed(2)} (порог ≥ 0.90)`
-                : isThresholdReached
-                ? `Порог достигнут (${metrics.xgDeficitPct}%)`
+                : metrics.xgDeficitPct >= 100
+                ? `Порог xG достигнут (${metrics.xgDeficitPct}%)`
                 : `Выполнено ${metrics.xgDeficitPct}%`}
             </span>
             <span className="text-slate-400">Цель +{metrics.targetDeficit.toFixed(2)}</span>
@@ -268,87 +286,102 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
         </div>
       </div>
 
-      {/* Sub-Criteria Mini Graphical Progress Row */}
-      <div className="grid grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80">
-        {/* Shots on Target */}
+      {/* Sub-Criteria Mini Graphical Progress Row: Shot Quality, Live Assault IPT, 7-Rule Bar */}
+      <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5 pt-2 border-t border-slate-800/80">
+        {/* Shot Quality */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-            <span className="font-sans text-slate-400">В створ</span>
+            <span className="font-sans text-slate-400">Качество (xG/уд)</span>
             <span
               className={`transition-colors duration-300 ${
-                metrics.shotsOnTarget >= metrics.targetShotsOnTarget
-                  ? 'text-rose-400 font-semibold'
-                  : 'text-slate-300'
+                metrics.xgPerShot >= metrics.targetXgPerShot && metrics.sotRatioPct >= 34
+                  ? 'text-emerald-400 font-semibold'
+                  : 'text-amber-300'
               }`}
             >
-              {metrics.shotsOnTarget}/{metrics.targetShotsOnTarget}
+              {metrics.xgPerShot.toFixed(3)} · {metrics.sotRatioPct}%
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+          <div
+            className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden"
+            role="progressbar"
+            aria-valuenow={metrics.shotQualityPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Качество ударов и доля попаданий в створ"
+          >
             <div
               className={`xg-progress-fill rounded-full ${
-                metrics.shotsOnTarget >= metrics.targetShotsOnTarget
-                  ? 'bg-rose-500'
-                  : metrics.shotsOnTargetPct >= 65
+                metrics.xgPerShot >= metrics.targetXgPerShot && metrics.sotRatioPct >= 34
+                  ? 'bg-emerald-500'
+                  : metrics.shotQualityPct >= 65
                   ? 'bg-amber-400'
                   : 'bg-slate-500'
               }`}
-              style={progressVar(metrics.shotsOnTargetPct)}
+              style={progressVar(metrics.shotQualityPct)}
             />
           </div>
         </div>
 
-        {/* Dangerous Attacks / 15m */}
+        {/* Live Assault Index (IPT + DA/15m) */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
-            <span className="font-sans text-slate-400">ОА / 15м</span>
+            <span className="font-sans text-slate-400">Штурм (IPT · ОА)</span>
             <span
               className={`transition-colors duration-300 ${
+                metrics.liveIpt >= metrics.targetLiveIpt &&
                 metrics.dangerousAttacks15m >= metrics.targetDangerousAttacks15m
-                  ? 'text-rose-400 font-semibold'
+                  ? 'text-emerald-400 font-semibold'
                   : 'text-slate-300'
               }`}
             >
-              {metrics.dangerousAttacks15m}/{metrics.targetDangerousAttacks15m}
+              {metrics.liveIpt.toFixed(2)} · {metrics.dangerousAttacks15m} ОА
             </span>
           </div>
-          <div className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden">
+          <div
+            className="h-1.5 w-full rounded-full bg-slate-800 overflow-hidden"
+            role="progressbar"
+            aria-valuenow={metrics.assaultIndexPct}
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-label="Индекс живого штурма за 15 минут"
+          >
             <div
               className={`xg-progress-fill rounded-full ${
-                metrics.dangerousAttacks15m >= metrics.targetDangerousAttacks15m
-                  ? 'bg-rose-500'
-                  : metrics.dangerousAttacksPct >= 65
+                metrics.assaultIndexPct >= 85
+                  ? 'bg-emerald-500'
+                  : metrics.assaultIndexPct >= 65
                   ? 'bg-amber-400'
                   : 'bg-slate-500'
               }`}
-              style={progressVar(metrics.dangerousAttacksPct)}
+              style={progressVar(metrics.assaultIndexPct)}
             />
           </div>
         </div>
 
-        {/* 5-Rule Segmented Bar */}
+        {/* 7-Rule Segmented Bar */}
         <div className="space-y-1">
           <div className="flex items-center justify-between text-[10px] font-mono tabular-nums">
             <span className="font-sans text-slate-400">Фильтры</span>
             <span
               className={`transition-colors duration-300 ${
-                resolved.result.passedRulesCount === 5
-                  ? 'text-rose-400 font-semibold'
+                resolved.result.passedRulesCount === totalRules
+                  ? 'text-emerald-400 font-semibold'
                   : 'text-slate-300'
               }`}
             >
-              {resolved.result.passedRulesCount}/5
+              {resolved.result.passedRulesCount}/{totalRules}
             </span>
           </div>
-          <div className="grid grid-cols-5 gap-1 h-1.5">
+          <div className="grid grid-cols-7 gap-1 h-1.5">
             {resolved.result.rules.map((rule, idx) => (
               <div
                 key={rule.id}
                 title={`${RULE_SHORT_LABELS[idx] || rule.title}: ${rule.passed ? 'выполнено' : 'не выполнено'}`}
                 className={`h-full rounded-sm transition-colors duration-500 ${
                   rule.passed
-                    ? resolved.result.passedRulesCount === 5
-                      ? 'bg-rose-500'
+                    ? resolved.result.passedRulesCount === totalRules
+                      ? 'bg-emerald-500'
                       : 'bg-amber-400'
                     : 'bg-slate-800'
                 }`}
@@ -357,6 +390,18 @@ export const XgDeficitProgressIndicator: React.FC<XgDeficitProgressIndicatorProp
           </div>
         </div>
       </div>
+
+      {/* Inline Anti-Trap Diagnostic Line */}
+      {metrics.trapDetected && metrics.primaryTrapReason && (
+        <div className="pt-2 border-t border-slate-800/70 text-[11px] text-amber-300/90 flex items-center justify-between gap-2">
+          <span className="truncate">Отсев ловушки: {metrics.primaryTrapReason}</span>
+          <span className="font-mono tabular-nums text-[10px] text-slate-400 shrink-0">
+            Кэф от 1.65
+          </span>
+        </div>
+      )}
     </div>
   );
-};
+});
+
+XgDeficitProgressIndicator.displayName = 'XgDeficitProgressIndicator';

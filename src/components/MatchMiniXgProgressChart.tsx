@@ -17,7 +17,7 @@ interface MatchMiniXgProgressChartProps {
   match: Match;
 }
 
-export const MatchMiniXgProgressChart: React.FC<MatchMiniXgProgressChartProps> = ({ match }) => {
+export const MatchMiniXgProgressChart: React.FC<MatchMiniXgProgressChartProps> = React.memo(({ match }) => {
   const homeXg = Number(match.stats?.xg?.[0] ?? 0);
   const awayXg = Number(match.stats?.xg?.[1] ?? 0);
   const totalXg = homeXg + awayXg;
@@ -168,4 +168,6 @@ export const MatchMiniXgProgressChart: React.FC<MatchMiniXgProgressChartProps> =
       </div>
     </div>
   );
-};
+});
+
+MatchMiniXgProgressChart.displayName = 'MatchMiniXgProgressChart';

@@ -2,6 +2,25 @@
 
 Полная техническая документация и руководство архитектуры проекта. Документ служит единым источником правды (**Single Source of Truth**) для восстановления, сборки, тестирования и масштабирования системы.
 
+> **⚡ TL;DR — Быстрый старт за 60 секунд**
+> - **Что это:** React 19 + TypeScript SPA с Express-бэкендом (`server.ts`), 73 live/prematch-стратегиями, каскадным failover источников (`Flashscore → Fonbet → 1xBet`), AI-аналитикой (Gemini), Telegram-ботами и публичным Авто-Live калькулятором xG (`?tool=xg-calculator`).
+> - **Запуск локально:** `cp .env.example .env && npm install && npm run dev` → открыть `http://localhost:3000`.
+> - **Проверки:** `npm run lint` (TS), `npm test` (389 алгоритмических тестов), `npm run test:vitest` (42 UI/API-теста), `npm run build` (prod-сборка).
+
+### 🧭 Диаграмма архитектуры
+
+```mermaid
+flowchart LR
+    UI["React 19 SPA (Vite + Tailwind v4)<br/>Code-split lazy views & modals"] -->|/api/telemetry/feed| API["Express Server (server.ts)<br/>1MB default limit + server/validation.ts"]
+    UI -->|/api/ai/*| API
+    UI -->|/api/telegram/*| API
+    API --> CACHE["In-Memory TTL Cache<br/>(per-source 15-30s + in-flight coalescing)"]
+    CACHE --> SRC["Cascade Failover<br/>Flashscore → Fonbet → 1xBet"]
+    API -->|HMAC-SHA256 / Bot API| TG["Telegram Bot & WebApp"]
+    API -->|Token-cached Vision/Text| AI["Google Gemini API"]
+    WH["Custom Scrapers / Python"] -->|POST /api/feed/ingest + x-webhook-secret| API
+```
+
 ---
 
 ## 📌 Оглавление
@@ -57,6 +76,12 @@
   - Добавлен внутри `#match-inspector-card` под блоком сравнения статистик в реальном времени; визуализирует динамику ожидаемых голов (`selectedMatch.stats.xg`) через Recharts.
 - **Стабильность dev-сервера в облачном превью (`server.ts`)**:
   - Исправлен выбор режима запуска при наличии переменной Cloud Run `K_SERVICE`: при `NODE_ENV=development` всегда монтируется `vite.middlewares` (`hmr: false`), исключена ошибочная отдача сырого корня проекта как собранной статики.
+- **Оптимизация бандла, кэширования и безопасности API (инженерный аудит)**:
+  - **Code-splitting (`React.lazy` + `Suspense`)**: 17 тяжёлых вкладок и модальных окон (включая `ProofOfWinShareModal` с `html2canvas`, `GodModeConsole`, `AdvertiserCabinetView`, `XgFairOddsCalculatorView`, `BacktestingView`, `EducationGuideView`, `UserSimulationAgentModal`) переведены на динамическую подгрузку по требованию с условным монтированием модалок; удалена неиспользуемая зависимость `jspdf`, импорт `motion/react` приведён в соответствие с `package.json`.
+  - **Мемоизация и a11y**: `LiveScoreboard`, `MatchMiniXgProgressChart` и `XgDeficitProgressIndicator` обёрнуты в `React.memo`, добавлены `role="progressbar"`, `aria-valuenow` и `aria-label`/`aria-pressed` для скринридеров.
+  - **Исправление TTL-кэша и дедупликация запросов (`server/dataSources.ts`)**: кэш источников теперь соблюдает индивидуальный TTL (`15с` / `20с` / `30с`), ограничен по размеру (`200` записей) и объединяет одновременные запросы (*in-flight coalescing*).
+  - **Безопасность и валидация (`server/validation.ts`, `server.ts`)**: глобальный лимит тела запроса снижен с `50mb` до `1mb` (с выделенными лимитами `12mb` для `/api/ai/synthesize-strategy` и `5mb` для `/api/feed/ingest`), внедрена строгая проверка полезных нагрузок и формата Bot Token, добавлена криптографическая проверка Telegram Web App `initData` (`POST /api/telegram/verify-webapp`, HMAC-SHA256) и защита `DELETE`-маршрутов секретами окружения (`FEED_WEBHOOK_SECRET`, `ADMIN_API_SECRET`).
+  - **Чистота конфигурации и CI/CD**: параметры рынков и порогов `calculateMatchOddsFlows` вынесены в `src/config/oddsFlowConfig.ts`; в `.github/workflows/ci.yml` добавлен запуск `npm run test:vitest` и кэширование `npm`.
 - **Расширение автоматических тестов**:
   - Алгоритмический тестовый комплекс увеличен до **389 тестов** (добавлена группа Test Group 31 с проверками модели Пуассона, авто-экстракции Live-матчей, авто-ранжирования, индикатора готовности, порога `0.90 xG` и окна `70'–76'`).
 
@@ -327,6 +352,8 @@
 │   │   ├── ScannerSignalsTableView.tsx    # Табличный режим сигналов
 │   │   ├── FilterBuilderModal.tsx         # Конструктор стратегий (Чистый бланк)
 │   │   └── ...                            # 40+ компонентов
+│   ├── config/                # Выделенные конфигурации:
+│   │   └── oddsFlowConfig.ts  # Рынки, конторы и пороги ликвидности calculateMatchOddsFlows
 │   ├── data/                  # 73 встроенные стратегии, историческая база, демо-пользователи
 │   ├── i18n/                  # Переводы (RU, EN, TR, IT, ZH)
 │   ├── services/              # API-клиенты, логгер, диктор, аналитика
@@ -337,11 +364,15 @@
 │       ├── teamCodes.ts          # База тикеров команд и логика поиска матчей
 │       ├── audioAlerts.ts        # Звуковые профили
 │       └── telegramWebApp.ts     # Интеграция с Telegram WebApp
+├── server/
+│   ├── dataSources.ts         # Каскадные парсеры с per-source TTL-кэшем и request coalescing
+│   └── validation.ts          # Валидация JSON-полезных нагрузок, токенов и Telegram initData HMAC
 ├── tests/                     # Автоматические тесты:
 │   ├── algorithms.test.ts                # Алгоритмический комплекс (389 тестов)
 │   ├── matchSearch.test.tsx              # Тесты поиска по ID и кодам команд
-│   └── UserSimulationAgentModal.test.tsx # Тесты агента симуляции и песочницы
-├── server.ts                  # Сервер Express и монтирование Vite middleware (hmr: false)
+│   ├── UserSimulationAgentModal.test.tsx # Тесты агента симуляции и песочницы
+│   └── serverValidation.test.ts          # Тесты валидации API и HMAC-SHA256 initData
+├── server.ts                  # Сервер Express (лимиты 1MB/5MB/12MB) и Vite middleware (hmr: false)
 ├── package.json               # Зависимости и скрипты
 └── README.md                  # Единый источник правды
 ```
@@ -349,6 +380,23 @@
 ---
 
 ## 🚀 Запуск, сборка, тестирование и окружение
+
+### 1. Переменные окружения (`.env.example`)
+
+Создайте локальный файл `.env` на основе `.env.example` (секреты не хранятся в репозитории):
+
+| Переменная | Обязательна | Назначение |
+| :--- | :---: | :--- |
+| `GEMINI_API_KEY` | Опционально | Ключ Google Gemini API для AI-аналитика матчей и синтезатора стратегий по скриншоту |
+| `TELEGRAM_BOT_TOKEN` | Опционально | Токен Telegram-бота от `@BotFather` (также используется для HMAC-проверки Web App `initData`) |
+| `TELEGRAM_CHAT_ID` | Опционально | ID личного чата или `@username` канала для алертов по умолчанию |
+| `API_FOOTBALL_KEY` / `API_FOOTBALL_PROVIDER` | Опционально | Ключ API-Football (`api-sports` или `rapidapi`) |
+| `FOOTBALL_DATA_TOKEN` | Опционально | Токен Football-Data.org (v4) |
+| `THE_ODDS_API_KEY` | Опционально | Ключ The Odds API для дополнительных котировок |
+| `FEED_WEBHOOK_SECRET` | Рекомендуется в prod | Секретный ключ (`x-webhook-secret`) для `POST`/`DELETE /api/feed/ingest` |
+| `ADMIN_API_SECRET` | Рекомендуется в prod | Секретный ключ (`x-admin-secret`) для привилегированной очистки `/api/strategy-audit-logs` |
+
+### 2. Команды Node.js / Frontend / Backend
 
 ```bash
 # Установка зависимостей
@@ -363,11 +411,22 @@ npm run lint
 # Запуск алгоритмического комплекса (389 тестов)
 npm test
 
-# Запуск модульных тестов Vitest
+# Запуск модульных и серверных тестов Vitest
 npm run test:vitest
 
 # Сборка production бандла
 npm run build
+```
+
+### 3. Опциональные Python-инструменты (офлайн-парсеры / проверки)
+
+Основной live-бэкенд работает полностью на Node.js (`server/dataSources.ts`) и не требует Python для запуска веб-приложения. При необходимости запуска вспомогательных Python-тестов или автономных вебхук-скриптов:
+
+```bash
+python3 -m venv venv
+source venv/bin/activate
+pip install pytest requests
+pytest tests/test_filter_engine.py
 ```
 
 ---

@@ -2,6 +2,11 @@ import { FilterRule, HistoricalMatch, BacktestSignal, BacktestResult, SignalOutc
 import { LARGE_HISTORICAL_MATCHES } from './data/largeHistoricalDatabase';
 import { HISTORICAL_MATCHES } from './data/historicalMatches';
 import { calculatePressureAnalysis } from './algorithms';
+import {
+  calculateDefenseFatigueIndex,
+  calculateShotQualityMetrics,
+  evaluateStrictXgScoreScenario,
+} from './utils/xgCalculator';
 
 /**
  * Determine realistic odds for the target market and minute of entry
@@ -17,7 +22,7 @@ export function getEstimatedOdds(targetMarket: string | undefined, minute: numbe
   if (matchExplicit) {
     const parsed = parseFloat(matchExplicit[1].replace(',', '.'));
     if (parsed >= 1.20 && parsed <= 5.0) {
-      return Math.max(1.70, parsed);
+      return Math.max(1.65, parsed);
     }
   }
 
@@ -548,6 +553,19 @@ function snapshotMatchesRule(
   if (rule.maxScoreDiff !== undefined && Math.abs(scoreDiff) > rule.maxScoreDiff) {
     return { matches: false, reason: `Разница в счёте ${Math.abs(scoreDiff)} > ${rule.maxScoreDiff}` };
   }
+  if (rule.requireStrictXgScoreScenario) {
+    const scenario = evaluateStrictXgScoreScenario({
+      homeGoals: homeScore,
+      awayGoals: awayScore,
+      prematchHomeOdds: prematchOdds?.home,
+      prematchAwayOdds: prematchOdds?.away,
+      homeDeficit: (stats.xg?.[0] ?? 0) - homeScore,
+      awayDeficit: (stats.xg?.[1] ?? 0) - awayScore,
+    });
+    if (!scenario.passed) {
+      return { matches: false, reason: `Сценарий счёта отсеян: ${scenario.label}` };
+    }
+  }
   if ((rule.scoreCondition === 'TOTAL_UNDER_25' || rule.scoreCondition === 'TOTAL_UNDER_2') && homeScore + awayScore > 2) {
     return { matches: false, reason: 'ТБ 2.5 уже пробит (тотал голов > 2)' };
   }
@@ -627,6 +645,61 @@ function snapshotMatchesRule(
       return {
         matches: false,
         reason: `Дефицит xG над счётом ${xgDeficit.toFixed(2)} < ${rule.minXgOverScoreDiff}`,
+      };
+    }
+  }
+
+  // 8b-2. Shot Quality, Prematch Over 2.5 & Defense Fatigue Anti-Trap Filters
+  if (rule.minXgPerShot !== undefined || rule.minShotsOnTargetRatio !== undefined) {
+    const quality = calculateShotQualityMetrics(totalXg, shotsOnTargetTotal, totalShots);
+    if (rule.minXgPerShot !== undefined && quality.xgPerShot < rule.minXgPerShot) {
+      return {
+        matches: false,
+        reason: `Дальний спам: ${quality.xgPerShot.toFixed(3)} xG/удар < ${rule.minXgPerShot}`,
+      };
+    }
+    if (rule.minShotsOnTargetRatio !== undefined) {
+      const minRatioPct = rule.minShotsOnTargetRatio <= 1 ? rule.minShotsOnTargetRatio * 100 : rule.minShotsOnTargetRatio;
+      if (quality.sotRatioPct < minRatioPct) {
+        return {
+          matches: false,
+          reason: `Низкая точность ударов: ${quality.sotRatioPct}% < ${minRatioPct.toFixed(0)}%`,
+        };
+      }
+    }
+  }
+
+  if (rule.maxPrematchOver25Odds !== undefined && prematchOdds?.over25 !== undefined) {
+    if (prematchOdds.over25 > rule.maxPrematchOver25Odds) {
+      return {
+        matches: false,
+        reason: `Низовой прематч: ТБ 2.5 ${prematchOdds.over25.toFixed(2)} > ${rule.maxPrematchOver25Odds}`,
+      };
+    }
+  }
+
+  if (rule.minDefenseFatigueIndex !== undefined) {
+    const da15m = Math.round((dangTotal / Math.max(1, minute)) * 15);
+    const corners15m = Math.round((totalCorners / Math.max(1, minute)) * 15);
+    const hYc = stats.yellowCards?.[0] ?? 0;
+    const aYc = stats.yellowCards?.[1] ?? 0;
+    const defYc =
+      homeScore < awayScore || (stats.xg?.[0] ?? 0) > (stats.xg?.[1] ?? 0) + 0.3
+        ? aYc
+        : awayScore < homeScore || (stats.xg?.[1] ?? 0) > (stats.xg?.[0] ?? 0) + 0.3
+        ? hYc
+        : Math.max(hYc, aYc);
+    const fatigueIdx = calculateDefenseFatigueIndex({
+      minute,
+      dangerousAttacks15m: da15m,
+      corners15m,
+      totalCorners,
+      defendingYellowCards: defYc,
+    });
+    if (fatigueIdx < rule.minDefenseFatigueIndex) {
+      return {
+        matches: false,
+        reason: `Низкая усталость обороны ${fatigueIdx} < ${rule.minDefenseFatigueIndex}`,
       };
     }
   }
@@ -746,7 +819,17 @@ function snapshotMatchesRule(
   }
 
   if (rule.minModelIpt !== undefined) {
-    const ipt = match.history?.predictedIpt ?? (activeOdds && activeOdds.over25 <= 1.80 ? 2.80 : 2.40);
+    const basePrematchIpt =
+      match.history?.predictedIpt ??
+      (prematchOdds && prematchOdds.over25 <= 1.80
+        ? 2.82
+        : prematchOdds && prematchOdds.over25 <= 1.98
+        ? 2.65
+        : 2.38);
+    const liveXgPace = minute > 0 ? (totalXg / minute) * 90 : basePrematchIpt;
+    const ipt = rule.requireStrictXgScoreScenario
+      ? Number((basePrematchIpt * 0.65 + liveXgPace * 0.35).toFixed(2))
+      : basePrematchIpt;
     if (ipt < rule.minModelIpt) {
       return { matches: false, reason: `IPT ${ipt} < ${rule.minModelIpt}` };
     }
@@ -971,7 +1054,7 @@ export function runBacktest(
       const matchCheck = snapshotMatchesRule(snapshot, rule, match);
 
       if (matchCheck.matches) {
-        const ruleOdds = rule.defaultOdds && rule.defaultOdds >= 1.70 ? rule.defaultOdds : undefined;
+        const ruleOdds = rule.defaultOdds && rule.defaultOdds >= 1.65 ? rule.defaultOdds : undefined;
         const odds = customFixedOdds || ruleOdds || getEstimatedOdds(rule.targetMarket, snapshot.minute);
         const { outcome, reason } = evaluateMarketOutcome(
           rule.targetMarket,

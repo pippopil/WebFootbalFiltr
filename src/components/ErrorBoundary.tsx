@@ -1,5 +1,6 @@
 import React, { Component, ErrorInfo, ReactNode } from 'react';
 import { AlertTriangle, RefreshCw } from 'lucide-react';
+import { reportClientError } from '../services/apiClient';
 
 interface Props {
   children: ReactNode;
@@ -23,6 +24,7 @@ export class ErrorBoundary extends Component<Props, State> {
 
   public componentDidCatch(error: Error, errorInfo: ErrorInfo) {
     console.error('ErrorBoundary caught an error:', error, errorInfo);
+    reportClientError(error?.message || 'ErrorBoundary exception', this.props.fallbackTitle || 'ErrorBoundary');
     // If quota exceeded, automatically run cache eviction to free space immediately
     if (error?.name === 'QuotaExceededError' || error?.message?.includes('quota') || error?.message?.includes('exceeded the quota')) {
       try {

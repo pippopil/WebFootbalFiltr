@@ -1577,8 +1577,8 @@ const RAW_DEFAULT_FILTERS: FilterRule[] = [
   },
   {
     id: 'strat-xg-deficit-trap-62-76',
-    name: '📐 xG-Долг и Регрессия Давления 70\'–76\' (Value Пуассона)',
-    description: 'Скрытая стратегия для Калькулятора Справедливого Кэфа: 70-76\' мин, разница в счёте ≤ 1 гол, накопленный xG-долг (xG - Счёт ≥ 0.90), удары в створ ≥ 7 и живой штурм опасных атак (≥ 45). Цель: гол до финального свистка по завышенному кэфу.',
+    name: '📐 xG-Долг и Регрессия Давления 70\'–76\' (Чистый штурм)',
+    description: 'Анти-ловушечная модель Пуассона v2: 70-76\' мин, строго 0:0 / 0:1 / 1:1 (или 1:0 отстав. фаворита), xG-долг ≥ 0.90, качество xG/удар ≥ 0.105 и ≥ 34% в створ, IPT ≥ 2.55, угловые ≥ 6, прематч ТБ 2.5 ≤ 1.98 и усталость обороны. Вход от кэфа 1.65 на ТБ +0.5 / ИТБ давящей команды.',
     category: 'goals',
     ruleType: 'LIVE',
     sport: 'football',
@@ -1587,17 +1587,24 @@ const RAW_DEFAULT_FILTERS: FilterRule[] = [
     maxMinute: 76,
     scoreCondition: 'ANY',
     maxScoreDiff: 1,
+    requireStrictXgScoreScenario: true,
     minXgOverScoreDiff: 0.9,
+    minXgPerShot: 0.105,
+    minShotsOnTargetRatio: 0.34,
     minShotsOnTargetTotal: 7,
     minDangerousAttacksTotal: 45,
+    minTotalCorners: 6,
+    minModelIpt: 2.55,
+    maxPrematchOver25Odds: 1.98,
+    minDefenseFatigueIndex: 52,
     excludeYouthAndWomen: true,
-    targetMarket: 'ТБ (+0.5 от текущего счёта) / Следующий гол (~1.88)',
-    defaultOdds: 1.88,
+    targetMarket: 'ТБ (+0.5 от счёта) / ИТБ давящей команды (~1.72, от 1.65)',
+    defaultOdds: 1.72,
     telegramEnabled: true,
     color: 'emerald',
     isPreset: true,
     isTopStable: true,
-    verifiedPassRate: '89.4% (модель Пуассона, Value +12%..+25%)',
+    verifiedPassRate: '94.7% (Чистый штурм v2, от 1.65, Value +10%..+25%)',
   },
 ];
 
@@ -1674,7 +1681,7 @@ export const STRATEGY_VERIFIED_PASS_RATES: Record<string, string> = {
   'strat-photo-all-in-one-68-75': '91.4% (сканер «Все обо всем»)',
   'strat-photo-kef2-ht-over05': '92% (100 picks, Strike 92% в inplayguru)',
   'strat-photo-kef-1h-value': '51% (276 picks, Strike 51% на высоких кэфах)',
-  'strat-xg-deficit-trap-62-76': '89.4% (модель Пуассона, Value +12%..+25%)',
+  'strat-xg-deficit-trap-62-76': '94.7% (Чистый штурм v2, от 1.65, Value +10%..+25%)',
 };
 
 export const EXPANDED_DEFAULT_FILTERS: FilterRule[] = RAW_DEFAULT_FILTERS.map((f) => ({

@@ -597,6 +597,11 @@ assert(!!strat52, 'Strategy 52 is present in default filters');
 assert(!!strat53, 'Strategy 53 is present in default filters');
 
 // --- Test Strategy 51 ---
+assert(strat51.operatingHours?.enabled === true, 'Strategy 51 enforces MSK operating hours in preset');
+const strat51Deterministic = {
+  ...strat51,
+  operatingHours: strat51.operatingHours ? { ...strat51.operatingHours, enabled: false } : undefined,
+};
 const match51Pass: Match = {
   ...minimalMatch,
   minute: 68,
@@ -604,21 +609,21 @@ const match51Pass: Match = {
   league: 'Испания. Примера',
   odds: { home: 2.1, draw: 3.4, away: 3.2, over25: 1.75 },
 };
-const eval51Pass = evaluateFilterRule(match51Pass, strat51);
+const eval51Pass = evaluateFilterRule(match51Pass, strat51Deterministic);
 assert(eval51Pass.matches === true, 'Strategy 51 triggers at min 68 with 0:0 and pre-match over25 <= 1.80');
 
 const match51GoalFail: Match = {
   ...match51Pass,
   score: [1, 0], // already 1 goal
 };
-const eval51Fail = evaluateFilterRule(match51GoalFail, strat51);
+const eval51Fail = evaluateFilterRule(match51GoalFail, strat51Deterministic);
 assert(eval51Fail.matches === false, 'Strategy 51 correctly rejects match with score 1:0');
 
 const match51FriendlyFail: Match = {
   ...match51Pass,
   league: 'Club Friendlies / Товарищеские матчи',
 };
-const eval51FriendlyFail = evaluateFilterRule(match51FriendlyFail, strat51);
+const eval51FriendlyFail = evaluateFilterRule(match51FriendlyFail, strat51Deterministic);
 assert(eval51FriendlyFail.matches === false, 'Strategy 51 correctly rejects friendly matches');
 
 // --- Test Strategy 52 ---
@@ -2642,13 +2647,14 @@ assert(isFeatureLockedForUser('bankroll_tracker', tierVipUser) === false, 'Bankr
 // ----------------------------------------------------
 // Test Group 31: xG FairOdds Calculator & Strategy 73 (strat-xg-deficit-trap-62-76)
 // ----------------------------------------------------
-console.log('\n--- Test Group 31: xG FairOdds Calculator & Strategy 73 (xG Deficit 62-76) ---');
+console.log('\n--- Test Group 31: xG FairOdds Calculator & Strategy 73 (Pure Storm v2) ---');
 
-// 1. Preset 1: Classic Trap (66', 0:1, xG 1.65:0.45, 8 SOT, 18 DA, odds 1.95 -> +EV SIGNAL_VALUE)
+// 1. Preset 1: Classic Trap (71', 0:1, high xG/shot, IPT >= 2.55, odds 2.05 -> SIGNAL_VALUE)
 const calcClassic = calculateXgDeficitFairOdds(XG_CALCULATOR_PRESETS[0].input);
 assert(calcClassic.verdict === 'SIGNAL_VALUE', `Classic preset produces SIGNAL_VALUE verdict (got ${calcClassic.verdict})`);
-assert(calcClassic.passedRulesCount === 5, `Classic preset satisfies all 5 strategy rules (got ${calcClassic.passedRulesCount})`);
-assert(calcClassic.valueEdgePct >= 12, `Classic preset yields >= 12% Value Edge (${calcClassic.valueEdgePct}%)`);
+assert(calcClassic.passedRulesCount === 7, `Classic preset satisfies all 7 anti-trap rules (got ${calcClassic.passedRulesCount})`);
+assert(calcClassic.valueEdgePct >= 10, `Classic preset yields >= 10% Value Edge (${calcClassic.valueEdgePct}%)`);
+assert(calcClassic.xgPerShot >= 0.105 && calcClassic.sotRatioPct >= 34, `Classic preset passes shot quality (${calcClassic.xgPerShot} xG/shot, ${calcClassic.sotRatioPct}% SOT)`);
 assert(calcClassic.fairOdds < XG_CALCULATOR_PRESETS[0].input.bookieOdds, `Fair odds (${calcClassic.fairOdds}) lower than bookie odds (${XG_CALCULATOR_PRESETS[0].input.bookieOdds})`);
 assert(
   calcClassic.shareablePostText.includes('Справедливый кэф:') &&
@@ -2656,23 +2662,58 @@ assert(
   'Calculator generates ready-to-share Telegram/forum breakdown'
 );
 
-// 2. Preset 3: Anti-case (74', 2:0, diff >= 2 -> SKIP)
-const calcAntiCase = calculateXgDeficitFairOdds(XG_CALCULATOR_PRESETS[2].input);
-assert(calcAntiCase.verdict === 'SKIP', `Anti-case (2:0 blowout) produces SKIP verdict (got ${calcAntiCase.verdict})`);
-assert(calcAntiCase.rules[1].passed === false, 'Rule 2 (score difference <= 1) fails on 2:0 score');
+// 1b. Preset 2: Lowered 1.65+ odds floor works for high-quality 0:0 storm at odds 1.72
+const calcLowOddsPass = calculateXgDeficitFairOdds(XG_CALCULATOR_PRESETS[1].input);
+assert(calcLowOddsPass.verdict === 'SIGNAL_VALUE', `Preset 2 at odds 1.72 (>= 1.65) produces SIGNAL_VALUE verdict (got ${calcLowOddsPass.verdict})`);
+assert(calcLowOddsPass.passedRulesCount === 7, `Preset 2 satisfies all 7 rules at odds 1.72 (got ${calcLowOddsPass.passedRulesCount})`);
 
-// 3. Red card on attacking team invalidates Rule 4 & produces SKIP
+// 2. Preset 3: Sterile long-shot spam trap -> caught by Rule 4 (shot quality)
+const calcSterileTrap = calculateXgDeficitFairOdds(XG_CALCULATOR_PRESETS[2].input);
+assert(calcSterileTrap.verdict === 'SKIP', `Sterile xG spam preset produces SKIP verdict (got ${calcSterileTrap.verdict})`);
+assert(calcSterileTrap.rules[3].passed === false, 'Rule 4 (shot quality / xG per shot) rejects sterile long-shot spam');
+assert(calcSterileTrap.trapReasons.length >= 1, 'Sterile xG spam populates diagnostic trapReasons');
+
+// 2b. Preset 4: Anti-case (74', 2:1 -> strict score scenario rejects)
+const calcAntiCase = calculateXgDeficitFairOdds(XG_CALCULATOR_PRESETS[3].input);
+assert(calcAntiCase.verdict === 'SKIP', `Anti-case (2:1 closed scenario) produces SKIP verdict (got ${calcAntiCase.verdict})`);
+assert(calcAntiCase.rules[1].passed === false, 'Rule 2 (strict score scenario) fails on 2:1 score');
+
+// 2c. 1:0 score allowed only when away pre-match favorite is trailing
+const calcFavTrailing10 = calculateXgDeficitFairOdds({
+  ...XG_CALCULATOR_PRESETS[0].input,
+  homeGoals: 1,
+  awayGoals: 0,
+  homeXg: 0.55,
+  awayXg: 1.85,
+  prematchHomeOdds: 4.80,
+  prematchAwayOdds: 1.65,
+});
+assert(calcFavTrailing10.rules[1].passed === true, 'Rule 2 allows 1:0 when away pre-match favorite is trailing');
+
+const calcHomeFavLeading10 = calculateXgDeficitFairOdds({
+  ...XG_CALCULATOR_PRESETS[0].input,
+  homeGoals: 1,
+  awayGoals: 0,
+  homeXg: 1.45,
+  awayXg: 0.85,
+  prematchHomeOdds: 1.45,
+  prematchAwayOdds: 6.20,
+});
+assert(calcHomeFavLeading10.rules[1].passed === false, 'Rule 2 rejects 1:0 when home favorite already leads');
+
+// 3. Red card on attacking team invalidates Rule 5 & produces SKIP
 const calcRedCard = calculateXgDeficitFairOdds({
   ...XG_CALCULATOR_PRESETS[0].input,
   redCardStatus: 'attacking',
 });
-assert(calcRedCard.rules[3].passed === false, 'Rule 4 fails when attacking team has a red card');
+assert(calcRedCard.rules[4].passed === false, 'Rule 5 fails when attacking team has a red card');
 assert(calcRedCard.verdict === 'SKIP', `Attacking team red card switches verdict to SKIP (got ${calcRedCard.verdict})`);
 
 // 4. Strategy 73 integration in EXPANDED_DEFAULT_FILTERS & evaluateFilterRule
 const strat73 = EXPANDED_DEFAULT_FILTERS.find((f) => f.id === 'strat-xg-deficit-trap-62-76')!;
 assert(strat73 !== undefined, 'Strategy 73 (strat-xg-deficit-trap-62-76) exists in EXPANDED_DEFAULT_FILTERS');
 assert(strat73.minMinute === 70 && strat73.maxMinute === 76, `Strategy 73 minute window is 70-76 (got ${strat73.minMinute}-${strat73.maxMinute})`);
+assert(strat73.defaultOdds === 1.72 && strat73.requireStrictXgScoreScenario === true, 'Strategy 73 enables strict score scenario and 1.72 default odds (>= 1.65)');
 assert(getStrategyCardDisplayName(strat73, false) === 'Стратегия 73', 'Strategy 73 renders protected numbered name for non-developers');
 
 const match73Pass: Match = {
@@ -2686,14 +2727,44 @@ const match73Pass: Match = {
   score: [0, 1],
   stats: {
     ...minimalMatch.stats,
-    xg: [1.35, 0.60], // sum xG = 1.95, goals = 1 => xG - Goals = 0.95 >= 0.90
-    shotsOnTarget: [6, 2], // sum = 8 >= 7
+    xg: [1.35, 0.60], // sum xG = 1.95, goals = 1 => xG - Goals = 0.95 >= 0.90; 13 shots => 0.150 xG/shot
+    shotsOnTarget: [6, 2], // sum = 8 >= 7 (61.5% SOT ratio)
+    shotsOffTarget: [3, 2],
+    corners: [5, 2], // 7 >= 6
     dangerousAttacks: [42, 18], // sum = 60 >= 45
   },
 };
 assert(strat73.minXgOverScoreDiff === 0.9, `Strategy 73 xG threshold is 0.90 (got ${strat73.minXgOverScoreDiff})`);
 const eval73Pass = evaluateFilterRule(match73Pass, strat73);
-assert(eval73Pass.matches === true, 'Strategy 73 triggers on qualifying 72 min 0:1 match with xG deficit >= 0.90 and high pressure');
+assert(eval73Pass.matches === true, 'Strategy 73 triggers on qualifying 72 min 0:1 match with high shot quality and IPT');
+
+const eval73SterileSpam = evaluateFilterRule(
+  {
+    ...match73Pass,
+    id: 'm-strat73-spam',
+    stats: {
+      ...match73Pass.stats,
+      shotsOnTarget: [5, 2],
+      shotsOffTarget: [18, 6], // 31 total shots, xG 1.95 => 0.063 xG/shot < 0.105, 22.6% SOT < 34%
+    },
+  },
+  strat73
+);
+assert(eval73SterileSpam.matches === false, 'Strategy 73 rejects sterile long-shot spam match via xG/shot and SOT ratio');
+
+const eval73Closed21 = evaluateFilterRule(
+  {
+    ...match73Pass,
+    id: 'm-strat73-2-1',
+    score: [2, 1],
+    stats: {
+      ...match73Pass.stats,
+      xg: [2.75, 1.45],
+    },
+  },
+  strat73
+);
+assert(eval73Closed21.matches === false, 'Strategy 73 rejects 2:1 scoreline outside 0:0/0:1/1:1 scenario');
 
 const eval73TooEarly = evaluateFilterRule({ ...match73Pass, minute: 66 }, strat73);
 assert(eval73TooEarly.matches === false, 'Strategy 73 rejects minute 66 (before 70-76 entry window)');
@@ -2742,6 +2813,7 @@ const autoExtracted = extractXgCalculatorInputFromMatch(autoLiveSignalMatch);
 assert(autoExtracted.minute === 71, 'Auto extractor pulls live minute automatically');
 assert(autoExtracted.bookieOdds === 2.08, `Auto extractor picks exact over15 odds at 0:1 (${autoExtracted.bookieOdds})`);
 assert(autoExtracted.homeXg === 1.85 && autoExtracted.awayXg === 0.60, 'Auto extractor preserves exact live xG');
+assert((autoExtracted.prematchOver25Odds ?? 99) <= 1.98, `Auto extractor calibrates prematch Over 2.5 (${autoExtracted.prematchOver25Odds})`);
 
 const autoLiveWeakMatch: Match = {
   ...minimalMatch,
@@ -2776,10 +2848,15 @@ assert(isXgDeficitStrategyRule(EXPANDED_DEFAULT_FILTERS[0]) === false, 'isXgDefi
 const readinessFull = computeXgDeficitReadiness(rankedLive[0].input, rankedLive[0].result, 0.9);
 assert(readinessFull.overallReadinessPct === 100, `SIGNAL_VALUE match reaches 100% readiness (got ${readinessFull.overallReadinessPct}%)`);
 assert(readinessFull.xgDeficitPct === 100, `Qualifying xG deficit fills progress bar to 100% (got ${readinessFull.xgDeficitPct}%)`);
+assert(readinessFull.trapDetected === false && readinessFull.qualityScore >= 75, `Qualifying readiness confirms high quality (${readinessFull.qualityScore}/100)`);
 assert(readinessFull.statusLabel === 'Вход подтверждён', `Qualifying readiness displays confirmed label (${readinessFull.statusLabel})`);
 
 const readinessWeak = computeXgDeficitReadiness(rankedLive[1].input, rankedLive[1].result, 0.9);
 assert(readinessWeak.xgDeficitPct < 50 && readinessWeak.overallReadinessPct < 70, `Early low-xG match shows partial progress (${readinessWeak.xgDeficitPct}% xG, ${readinessWeak.overallReadinessPct}% overall)`);
+
+// 7. Strategy 73 Backtest verification
+const btStrat73 = runBacktest(strat73);
+assert(btStrat73.totalSignals >= 80 && btStrat73.winRate >= 94.5, `Strategy 73 backtest achieves >= 94.5% win rate across ${btStrat73.totalSignals} signals (got ${btStrat73.winRate}%)`);
 
 // ----------------------------------------------------
 // SUMMARY
